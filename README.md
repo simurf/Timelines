@@ -1,7 +1,25 @@
 # Timelines
 
 Views, plays and converts OMF 2.0 interchange files (for example from Adobe Premiere Pro) into
-AAF files that Nuendo and other DAWs can import. It is written in Rust with no runtime dependencies.
+AAF files that Nuendo and other DAWs can import. It is written in Rust with no runtime dependencies, for macOS and Windows.
+
+## Download
+
+Get the zip for your computer from the latest release on the repository's Releases page:
+
+| Zip | For |
+| --- | --- |
+| `Timelines-<version>-mac-apple-silicon.zip` | Macs with an M-series chip |
+| `Timelines-<version>-mac-intel.zip` | Macs with an Intel processor |
+| `Timelines-<version>-windows-x64.zip` | Windows PCs with an Intel or AMD processor |
+| `Timelines-<version>-windows-arm64.zip` | Windows on ARM, such as Snapdragon laptops |
+
+On a Mac, unzip it and move Timelines.app to Applications. Release builds are signed and
+notarised, so they open normally. On Windows, unzip the Timelines folder anywhere and run
+`Timelines.exe`; see [Windows](#windows) for the SmartScreen warning on first launch.
+
+## What it does
+
 
 * **Timelines** (Timelines.app on the Mac, Timelines.exe on Windows) has two tabs:
   * **Viewer and player** opens an OMF or AAF (Open file… or drop it on the window) and shows each
@@ -14,13 +32,14 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
     offsets, gain and fades; **Diagnostics** shows what was read from the file; **Link audio
     files…** points missing external audio at files on disk; **Convert to AAF…** converts the
     open OMF.
-  * **Prepare file…** (in the viewer) saves a copy of the open file with any of: the start
-    timecode and rate set in the viewer, clips snapped to the nearest frame (each off-frame clip is
-    moved by changing the gap in front of it; clips with no gap in front are left alone), and,
-    for AAF files, video tracks, automation or clip gain removed. The original is never
-    changed. Every copy is read back and checked against the original (same tracks, clips and
-    sources, positions within a frame) before it is kept; if the check fails nothing is saved.
-    For an OMF, convert it to AAF first to use the removal options.
+  * **Prepare file…** (a panel in the viewer) always saves an AAF, from an OMF or an AAF, with
+    any of: the start timecode and rate set in the viewer; clips snapped to the nearest frame
+    (each off-frame clip is moved by changing the gap in front of it; clips with no gap in front
+    are left alone); empty tracks removed; chosen tracks removed (tick them in the timeline's
+    track headers); new track names (edit them in the track headers); and video tracks,
+    automation or clip gain removed. An OMF is converted to AAF as it is saved. The original is
+    never changed. Every copy is read back and checked against the original (same tracks, clips
+    and sources, positions within a frame) before it is kept; if the check fails nothing is saved.
   * **Tools** (menu in the viewer): **Export tracks as WAV…** writes one WAV per track from the
     start of the timeline with clip gain, fades and automation applied; **Export clips as WAV…**
     writes the untouched source audio of every clip (16, 24 or 32 bit). **Media check…** lists
@@ -29,14 +48,21 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
     clip that runs past the end of its audio. **Compare with another file…** shows the clip-by-clip
     differences (start, length, offset, gain, fades, names, timecode) between the open file and a
     second OMF or AAF, for example an OMF and the AAF made from it; the list can be saved as CSV.
-  * **Batch convert to AAF**: drop OMF files (or folders of them) on the window, or click
-    **Add OMF files…**, choose where the AAFs go, then press **Convert**. Files are converted one
+  * **Batch convert**: drop OMF files (or folders of them) on the window, or click the drop area
+    to choose files, choose where the AAFs go (next to each OMF or in a folder), then press
+    **Convert**. Files are converted one
     after another and each row shows what was carried over. Dropping several OMFs at once opens
     this tab.
   * **Drop on the app icon**: drop OMF or AAF files on the app's icon in the Dock or in Finder
     (or use Open With). The app starts if needed; one file opens in the viewer, several go to
     Batch convert.
-* **`timelines`**: the same converter on the command line, for scripts and batch jobs:
+  * **About** (top right) shows the version and the licences of the fonts and libraries built
+    into the app. **Auto / Light / Dark** next to it picks the appearance.
+  * Open and save dialogs show as sheets on the window on the Mac; the window keeps drawing
+    while one is open.
+* **`timelines`**: the same converter on the command line, for scripts and batch jobs (the
+  Windows zips include it as `timelines-cli.exe`; on the Mac it is `timelines-apple-silicon` or
+  `timelines-intel`, built next to the app but not in the release zips):
 
   ```
   timelines edit.omf                      # writes edit.aaf next to it
@@ -67,6 +93,10 @@ Timelines started from the OMF to AAF converter and viewer in simurf/omf2aaf (MI
 | Volume automation on tracks, other effects, video | Not carried over | Noted in the conversion notes |
 
 OMF 1.0 files are not supported (Premiere writes OMF 2.0).
+
+AAF files whose internal FAT index (the DIFAT chain) was not closed off properly by the program
+that wrote them are still opened: the reader repairs the chain in memory (`cfb_repair.rs`) and
+notes it under Diagnostics. The file on disk is not changed.
 
 ## Building
 
@@ -119,7 +149,8 @@ Other platforms: `cargo build --release` builds both binaries for the machine yo
 * `bento.rs` reads the Bento container that OMF 2.0 files are stored in.
 * `omf.rs` walks the OMF objects (composition, master and source mobs, sequences, clips, effects,
   transitions) into a small format-neutral model (`model.rs`).
-* `aaf_read.rs` reads AAF files into the same model, for the viewer.
+* `aaf_read.rs` reads AAF files into the same model, for the viewer (`cfb_repair.rs` fixes an
+  unterminated DIFAT chain first).
 * `session.rs` flattens one composition into tracks of clips in seconds (resolving master and
   source mobs, nested sequences, multichannel clips, transitions as fades, clip gain and track
   automation), and `audio.rs` decodes AIFF/AIFC/WAV/PCM audio for playback and waveforms.
@@ -132,7 +163,8 @@ the Omfoo and Ardour OMF readers, and pyaaf2 and LibAAF for the AAF side.
 
 ## Third-party licences
 
-The app shows the licences of every font, library and data file built into it under **About**, and
-the release zips carry the same text in their `Licences` folder
-(`crates/timelines-app/assets/THIRD-PARTY-NOTICES.txt`). After changing dependencies, run
+The app shows the licences of every font, library and data file built into it under **About**.
+The release builds carry the same text (`crates/timelines-app/assets/THIRD-PARTY-NOTICES.txt`)
+and the font licences in a `Licences` folder: inside the app on the Mac
+(`Timelines.app/Contents/Resources/Licences`) and next to `Timelines.exe` in the Windows zips. After changing dependencies, run
 `python3 tools/make_notices.py` and commit the result; the Mac workflow warns when it is out of date.
