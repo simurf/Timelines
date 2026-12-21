@@ -229,6 +229,10 @@ pub fn setup(ctx: &egui::Context) -> ThemePreference {
 }
 
 fn settings_path() -> Option<PathBuf> {
+    // Windows: %APPDATA%\Timelines\settings.txt (HOME is usually not set there).
+    if cfg!(target_os = "windows") {
+        return std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Timelines").join("settings.txt"));
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     Some(if cfg!(target_os = "macos") {
         home.join("Library/Application Support/Timelines/settings.txt")

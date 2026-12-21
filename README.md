@@ -3,7 +3,7 @@
 Views, plays and converts OMF 2.0 interchange files (for example from Adobe Premiere Pro) into
 AAF files that Nuendo and other DAWs can import. It is written in Rust with no runtime dependencies.
 
-* **Timelines.app** has two tabs:
+* **Timelines** (Timelines.app on the Mac, Timelines.exe on Windows) has two tabs:
   * **Viewer and player** opens an OMF or AAF (Open file… or drop it on the window) and shows each
     track as a lane of clips with waveforms, fades and clip gain lines. It plays the audio with
     go to start, stop, play/pause, go to end and loop, mute and solo per track, and level meters.
@@ -96,6 +96,20 @@ It signs and notarises when the repository has these secrets, and otherwise sign
 | `APPLE_ID` | The Apple ID email of the developer account |
 | `APPLE_APP_PASSWORD` | An app-specific password for that Apple ID |
 | `APPLE_TEAM_ID` | The 10-character Team ID |
+
+### Windows
+
+The GitHub Actions workflow in `.github/workflows/windows.yml` builds on a Windows runner and
+makes `Timelines-<version>-windows.zip`: a Timelines folder with `Timelines.exe` (the app) and
+`timelines-cli.exe` (the command line tool). Tag builds attach it to the release next to the Mac
+zips. To build it yourself on Windows with [Rust](https://rustup.rs): `cargo build --release`.
+
+The .exe is not signed, so the first time it runs Windows SmartScreen may say it protected your PC:
+choose **More info**, then **Run anyway**. Nothing is installed: unzip the folder anywhere and run
+`Timelines.exe`. Files dropped on `Timelines.exe` (or a shortcut to it) or opened with **Open with**
+follow the same rule as on the Mac: one file opens in the viewer, several go to Batch convert. If
+Timelines is already open, the files go to that window. Settings are kept in
+`%APPDATA%\Timelines\settings.txt`.
 
 Other platforms: `cargo build --release` builds both binaries for the machine you are on.
 

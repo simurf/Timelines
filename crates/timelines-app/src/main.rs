@@ -12,6 +12,8 @@ mod tc;
 mod theme;
 mod tools;
 mod viewer;
+#[cfg(target_os = "windows")]
+mod win_single;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -32,9 +34,16 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         let theme = theme::setup(&cc.egui_ctx);
-        // Files passed on the command line (also how `open -a` hands files over). Old macOS
-        // versions add a "-psn_..." process argument when Finder launches the app.
-        opened::push(std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("-psn")).map(PathBuf::from).collect());
+        // Files passed on the command line. This is how `open -a` hands files over on macOS, and
+        // how Windows hands over files dropped on Timelines.exe (or a shortcut to it) or opened
+        // with "Open with". Old macOS versions add a "-psn_..." argument when Finder launches the app.
+        let args = launch_files();
+        if cfg!(target_os = "windows") {
+            // Other files from the same "Open with" may still be on their way from other launches.
+            opened::push_gathered(args);
+        } else {
+            opened::push(args);
+        }
         opened::set_context(&cc.egui_ctx);
         App {
             theme,
@@ -62,6 +71,9 @@ impl eframe::App for App {
         let ctx = root.ctx().clone();
         for group in opened::take() {
             self.open_handed_over(group, &ctx);
+            if cfg!(target_os = "windows") {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
@@ -158,9 +170,18 @@ pub fn dashed_rect(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
     }
 }
 
+fn launch_files() -> Vec<PathBuf> {
+    std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("-psn")).map(PathBuf::from).collect()
+}
+
 fn main() -> eframe::Result<()> {
     #[cfg(target_os = "macos")]
     mac_open::install();
+    // Windows: if Timelines is already open, give it these files and quit.
+    #[cfg(target_os = "windows")]
+    if win_single::hand_over_or_listen(&launch_files()) {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Timelines")

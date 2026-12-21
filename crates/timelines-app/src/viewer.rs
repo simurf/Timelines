@@ -658,7 +658,7 @@ impl Viewer {
                             theme::kbd(ui, "Click");
                             ui.add_space(6.0);
                             hint(ui, "zoom");
-                            theme::kbd(ui, "⌘ scroll");
+                            theme::kbd(ui, if cfg!(target_os = "macos") { "⌘ scroll" } else { "Ctrl scroll" });
                             ui.add_space(6.0);
                             hint(ui, "frame (⇧ 1 s)");
                             theme::kbd(ui, "→");
