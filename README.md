@@ -100,8 +100,9 @@ It signs and notarises when the repository has these secrets, and otherwise sign
 ### Windows
 
 The GitHub Actions workflow in `.github/workflows/windows.yml` builds on a Windows runner and
-makes `Timelines-<version>-windows.zip`: a Timelines folder with `Timelines.exe` (the app) and
-`timelines-cli.exe` (the command line tool). Tag builds attach it to the release next to the Mac
+makes two zips, `Timelines-<version>-windows-x64.zip` for Intel and AMD PCs and
+`Timelines-<version>-windows-arm64.zip` for Windows on ARM (such as Snapdragon laptops). Each holds
+a Timelines folder with `Timelines.exe` (the app) and `timelines-cli.exe` (the command line tool). Tag builds attach both to the release next to the Mac
 zips. To build it yourself on Windows with [Rust](https://rustup.rs): `cargo build --release`.
 
 The .exe is not signed, so the first time it runs Windows SmartScreen may say it protected your PC:
