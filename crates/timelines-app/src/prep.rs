@@ -8,6 +8,7 @@ use timelines::model::MobId;
 use timelines::prepare::{self, Availability, NewTimecode, Options};
 
 use crate::tc::{self, RATES};
+use crate::dialog::{Dialog, Kind};
 use crate::theme;
 
 #[derive(Default)]
@@ -29,6 +30,8 @@ pub struct Prep {
     pub result: Option<Result<String, String>>,
     /// The file that was saved, so the viewer can offer to open it.
     pub saved: Option<PathBuf>,
+    /// The save dialog, with what the copy is made from.
+    dialog: Dialog<(PathBuf, MobId, tc::Rate, i64)>,
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -53,6 +56,14 @@ fn option(ui: &mut egui::Ui, on: &mut bool, enabled: bool, label: &str, note: &s
             ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.text_faint)).wrap());
         });
     });
+}
+
+fn save_dialog(path: &Path) -> rfd::AsyncFileDialog {
+    let def = prepare::default_output(path);
+    rfd::AsyncFileDialog::new()
+        .set_directory(def.parent().unwrap_or(Path::new(".")))
+        .set_file_name(def.file_name().unwrap_or_default().to_string_lossy())
+        .add_filter("AAF", &["aaf"])
 }
 
 impl Prep {
@@ -140,7 +151,8 @@ impl Prep {
                     .fill(if any { p.accent } else { p.btn })
                     .stroke(egui::Stroke::NONE);
                 if ui.add_enabled(any, save).clicked() {
-                    self.save(path, comp, r, tc_start);
+                    let d = save_dialog(path);
+                    self.dialog.open(ui.ctx(), (path.to_path_buf(), comp, *r, tc_start), Kind::Save, d);
                 }
                 if ui.button("Close").clicked() {
                     self.open = false;
@@ -163,16 +175,14 @@ impl Prep {
         open_saved
     }
 
-    fn save(&mut self, path: &Path, comp: MobId, r: &tc::Rate, tc_start: i64) {
-        let def = prepare::default_output(path);
-        let Some(out) = rfd::FileDialog::new()
-            .set_directory(def.parent().unwrap_or(Path::new(".")))
-            .set_file_name(def.file_name().unwrap_or_default().to_string_lossy())
-            .add_filter("AAF", &["aaf"])
-            .save_file()
-        else {
-            return;
-        };
+    /// Saves the prepared copy once the save dialog has closed. Called every frame.
+    pub fn dialog_answer(&mut self) {
+        if let Some(((path, comp, r, tc_start), paths)) = self.dialog.take() {
+            self.save(&path, comp, &r, tc_start, paths[0].clone());
+        }
+    }
+
+    fn save(&mut self, path: &Path, comp: MobId, r: &tc::Rate, tc_start: i64, out: PathBuf) {
         if out == path {
             self.result = Some(Err("Pick a different name: the original file is not overwritten.".into()));
             return;
