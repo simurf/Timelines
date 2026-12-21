@@ -146,6 +146,8 @@ pub struct Session {
     pub timecode: Option<TimecodeStart>,
     pub duration: f64,
     pub warnings: Vec<String>,
+    /// How many clips are nested sequences that were flattened into this session.
+    pub nested: usize,
 }
 
 /// The compositions in a project that can be viewed: ones no other composition uses first
@@ -184,6 +186,7 @@ struct Builder<'a> {
     files: HashMap<MobId, usize>,
     out_files: Vec<MediaFile>,
     warnings: Vec<String>,
+    nested: usize,
 }
 
 struct Transition {
@@ -288,6 +291,7 @@ impl<'a> Builder<'a> {
                 if let Some(&mi) = self.mobs.get(mob) {
                     let m = &self.p.mobs[mi];
                     if matches!(m.kind, MobKind::Composition) {
+                        self.nested += 1;
                         if let Some(s) = m.slots.iter().find(|s| s.id == *slot) {
                             let mut inner = TrackBuild::default();
                             let r = s.edit_rate.as_f64().max(1e-9);
@@ -410,6 +414,7 @@ impl Session {
             files: HashMap::new(),
             out_files: Vec::new(),
             warnings: p.warnings.clone(),
+            nested: 0,
         };
         let comp = &p.mobs[mob_index];
         let mut tracks = Vec::new();
@@ -452,12 +457,13 @@ impl Session {
             timecode,
             duration,
             warnings: b.warnings,
+            nested: b.nested,
         }
     }
 
     /// Every clip as CSV rows: track, name, start, end, length, offset, gain, fades, file.
     pub fn clip_report(&self, tc: impl Fn(f64) -> String) -> String {
-        let mut out = String::from("Track,Clip,Start TC,End TC,Start (s),Length (s),Source offset (s),Clip gain (dB),Fade in (s),Fade out (s),Audio file,Status\n");
+        let mut out = String::from("Track,Clip,Start TC,End TC,Start (s),Length (s),Source offset (s),Head handle (s),Tail handle (s),Clip gain (dB),Fade in (s),Fade out (s),Audio file,Status\n");
         let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
         for t in &self.tracks {
             for c in &t.clips {
@@ -467,6 +473,10 @@ impl Session {
                     let g: f64 = c.gains.iter().map(|e| e.at(c.start)).product();
                     format!("{:+.2}", 20.0 * g.max(1e-9).log10())
                 };
+                let (head, tail) = match crate::check::handles_of(self, c) {
+                    Some((h, t)) => (format!("{h:.3}"), t.map(|t| format!("{t:.3}")).unwrap_or_default()),
+                    None => (String::new(), String::new()),
+                };
                 let files: Vec<String> = c.sources.iter().flatten().map(|s| self.files[s.file].name.clone()).collect();
                 let status = if c.sources.iter().all(|s| s.map(|s| self.files[s.file].is_online()).unwrap_or(false)) {
                     "online"
@@ -474,7 +484,7 @@ impl Session {
                     "offline"
                 };
                 out += &format!(
-                    "{},{},{},{},{:.6},{:.6},{:.6},{},{:.4},{:.4},{},{}\n",
+                    "{},{},{},{},{:.6},{:.6},{:.6},{},{},{},{:.4},{:.4},{},{}\n",
                     q(&t.name),
                     q(&c.name),
                     tc(c.start),
@@ -482,6 +492,8 @@ impl Session {
                     c.start,
                     c.len,
                     c.offset,
+                    head,
+                    tail,
                     gain,
                     c.fade_in,
                     c.fade_out,

@@ -60,6 +60,9 @@ pub struct Report {
     pub embedded_files: usize,
     pub external_files: usize,
     pub missing_files: usize,
+    /// Audio files written next to the AAF and linked from it (see [`Media::Link`]).
+    pub linked_files: usize,
+    pub media_folder: Option<PathBuf>,
     pub warnings: Vec<String>,
 }
 
@@ -82,11 +85,82 @@ pub fn read_omf(input: &Path) -> Result<model::Project, Error> {
     omf::OmfFile::open(input)?.to_project()
 }
 
-/// Converts one OMF file to AAF.
+/// How the audio goes into the AAF.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Media {
+    /// The audio is stored inside the AAF (one self-contained file).
+    #[default]
+    Embed,
+    /// The audio is written as separate files into `folder` and the AAF links to them.
+    Link { folder: PathBuf },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ConvertOptions {
+    pub media: Media,
+}
+
+/// The folder used for linked audio when none is chosen: "<name> Media" next to the AAF.
+pub fn default_media_folder(output: &Path) -> PathBuf {
+    let stem = output.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Audio".into());
+    output.with_file_name(format!("{stem} Media"))
+}
+
+/// Writes every embedded audio file of `project` into `folder` and points the project at those
+/// files instead. Returns how many files were written. Files keep their own format (WAVE or AIFF).
+fn link_media(project: &mut model::Project, folder: &Path, warnings: &mut Vec<String>) -> Result<usize, Error> {
+    std::fs::create_dir_all(folder)?;
+    let folder = std::fs::canonicalize(folder)?;
+    let mut used = std::collections::HashSet::new();
+    let mut n = 0;
+    for m in &mut project.mobs {
+        let model::MobKind::File { essence, locator, .. } = &mut m.kind else { continue };
+        if !matches!(essence, model::Essence::Embedded { .. }) {
+            continue;
+        }
+        let bytes = audio::essence_bytes(essence)?;
+        let ext = match (bytes.get(..4), bytes.get(8..12)) {
+            (Some(b"RIFF"), _) => "wav",
+            (Some(b"FORM"), Some(b"AIFF")) | (Some(b"FORM"), Some(b"AIFC")) => "aif",
+            _ => {
+                warnings.push(format!("{}: audio is not a WAVE or AIFF file, so it stays inside the AAF", m.name.clone().unwrap_or_default()));
+                continue;
+            }
+        };
+        let base = export::safe_name(m.name.as_deref().filter(|s| !s.is_empty()).unwrap_or("Audio"));
+        let mut name = format!("{base}.{ext}");
+        let mut k = 1;
+        while !used.insert(name.to_lowercase()) {
+            k += 1;
+            name = format!("{base} ({k}).{ext}");
+        }
+        let path = folder.join(&name);
+        std::fs::write(&path, &bytes)?;
+        let url = omf::path_to_url(&path);
+        *locator = Some(url.clone());
+        *essence = model::Essence::External { url };
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Converts one OMF file to AAF with the audio stored inside the AAF.
 pub fn convert_file(input: &Path, output: &Path) -> Result<Report, Error> {
-    let project = read_omf(input)?;
+    convert_file_with(input, output, &ConvertOptions::default())
+}
+
+/// Converts one OMF file to AAF, either self-contained or linked to audio files in a folder.
+pub fn convert_file_with(input: &Path, output: &Path, opts: &ConvertOptions) -> Result<Report, Error> {
+    let mut project = read_omf(input)?;
+    let mut extra = Vec::new();
+    let mut linked = 0;
+    let mut media_folder = None;
+    if let Media::Link { folder } = &opts.media {
+        linked = link_media(&mut project, folder, &mut extra)?;
+        media_folder = Some(folder.clone());
+    }
     aaf::write(&project, output)?;
-    let mut r = Report { output: output.to_path_buf(), sequence: project.name.clone(), ..Default::default() };
+    let mut r = Report { output: output.to_path_buf(), sequence: project.name.clone(), linked_files: linked, media_folder, ..Default::default() };
     for m in &project.mobs {
         match &m.kind {
             model::MobKind::Composition => {
@@ -105,7 +179,9 @@ pub fn convert_file(input: &Path, output: &Path) -> Result<Report, Error> {
             model::MobKind::Master => {}
         }
     }
+    r.external_files -= linked.min(r.external_files);
     r.warnings = project.warnings;
+    r.warnings.extend(extra);
     Ok(r)
 }
 

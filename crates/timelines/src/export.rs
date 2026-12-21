@@ -75,6 +75,35 @@ pub fn encode_wav(channels: &[Vec<f32>], rate: u32, bits: u16) -> Vec<u8> {
     o
 }
 
+/// Inserts a Broadcast Wave `bext` chunk (EBU Tech 3285 version 1) after the `fmt ` chunk so DAWs
+/// can place the file at its timecode position. `time_ref` is samples since midnight.
+pub fn add_bext(wav: Vec<u8>, time_ref: u64, description: &str) -> Vec<u8> {
+    let mut b = vec![0u8; 602];
+    let put = |b: &mut Vec<u8>, at: usize, max: usize, s: &str| {
+        let t: Vec<u8> = s.chars().map(|c| if c.is_ascii() && !c.is_control() { c as u8 } else { b'_' }).take(max).collect();
+        b[at..at + t.len()].copy_from_slice(&t);
+    };
+    put(&mut b, 0, 256, description);
+    put(&mut b, 256, 32, "Timelines");
+    b[338..342].copy_from_slice(&(time_ref as u32).to_le_bytes());
+    b[342..346].copy_from_slice(&((time_ref >> 32) as u32).to_le_bytes());
+    b[346..348].copy_from_slice(&1u16.to_le_bytes());
+    let mut out = Vec::with_capacity(wav.len() + 610);
+    out.extend_from_slice(&wav[..36]); // RIFF header and the 16-byte fmt chunk
+    out.extend_from_slice(b"bext");
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(&b);
+    out.extend_from_slice(&wav[36..]);
+    let size = (out.len() - 8) as u32;
+    out[4..8].copy_from_slice(&size.to_le_bytes());
+    out
+}
+
+/// Seconds from midnight to the start of the session's timecode (0 when it has none).
+fn tc_start_seconds(s: &Session) -> f64 {
+    s.timecode.map(|t| t.frames as f64 / if t.rate > 0.0 { t.rate } else { t.fps.max(1) as f64 }).unwrap_or(0.0)
+}
+
 /// Characters that are safe in a file name on every platform.
 pub fn safe_name(s: &str) -> String {
     let t: String = s.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '+' | '(' | ')') { c } else { '_' }).collect();
@@ -200,7 +229,9 @@ pub fn export(s: &Session, dir: &Path, o: &ExportOptions) -> Result<ExportReport
                     }
                     let name = format!("{:02} {}", i + 1, if c.name.is_empty() { "clip" } else { &c.name });
                     let path = unique(&sub, &name, &mut used);
-                    std::fs::write(&path, encode_wav(&chans, rate.round() as u32, o.bits))?;
+                    let wav = encode_wav(&chans, rate.round() as u32, o.bits);
+                    let tref = ((tc_start_seconds(s) + c.start) * rate).round().max(0.0) as u64;
+                    std::fs::write(&path, add_bext(wav, tref, &format!("{} / {}", t.name, c.name)))?;
                     rep.files.push(path);
                 }
             }
@@ -222,7 +253,8 @@ pub fn export(s: &Session, dir: &Path, o: &ExportOptions) -> Result<ExportReport
                 let mut load = |f: usize| cache.get(f).cloned();
                 let chans = render_track(t, s.duration, &mut load, rate);
                 let path = unique(dir, &t.name, &mut used);
-                std::fs::write(&path, encode_wav(&chans, rate.round() as u32, o.bits))?;
+                let tref = (tc_start_seconds(s) * rate).round().max(0.0) as u64;
+                std::fs::write(&path, add_bext(encode_wav(&chans, rate.round() as u32, o.bits), tref, &t.name))?;
                 rep.files.push(path);
             }
         }
@@ -246,6 +278,18 @@ mod tests {
         // frame 1, channel 0 is +0.5 = 16384; channel 1 clips to 32767
         assert_eq!(i16::from_le_bytes([w[48], w[49]]), 16384);
         assert_eq!(i16::from_le_bytes([w[50], w[51]]), -32768);
+    }
+
+    #[test]
+    fn bext_chunk_carries_the_time_reference() {
+        let w = add_bext(encode_wav(&[vec![0.1, 0.2]], 48000, 16), 48000 * 3600, "Kick");
+        assert_eq!(&w[36..40], b"bext");
+        assert_eq!(u32::from_le_bytes([w[40], w[41], w[42], w[43]]), 602);
+        let t = 44 + 338;
+        assert_eq!(u32::from_le_bytes([w[t], w[t + 1], w[t + 2], w[t + 3]]), 48000 * 3600);
+        assert_eq!(&w[44..48], b"Kick");
+        assert_eq!(u32::from_le_bytes([w[4], w[5], w[6], w[7]]) as usize, w.len() - 8);
+        assert_eq!(&w[36 + 8 + 602..36 + 8 + 602 + 4], b"data");
     }
 
     #[test]

@@ -21,9 +21,9 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
     changed. Every copy is read back and checked against the original (same tracks, clips and
     sources, positions within a frame) before it is kept; if the check fails nothing is saved.
     For an OMF, convert it to AAF first to use the removal options.
-  * **Tools** (menu in the viewer): **Export tracks as WAV…** writes one WAV per track from the
+  * **Tools** (menu in the viewer): **Export tracks as WAV…** writes one Broadcast WAV (with its timecode position, so a DAW can place it) per track from the
     start of the timeline with clip gain, fades and automation applied; **Export clips as WAV…**
-    writes the untouched source audio of every clip (16, 24 or 32 bit). **Media check…** lists
+    writes the untouched source audio of every clip (16, 24 or 32 bit). **Media check…** also reports delivery problems (audio that is not 48 kHz 16/24 bit, nested sequences, clips without handles, text that did not decode cleanly), and the clip report has head and tail handle columns. It lists
     every audio file with what is wrong with it: offline, a linked file that is missing, audio that
     cannot be decoded, a sample rate or length that disagrees with the file's description, or a
     clip that runs past the end of its audio. **Compare with another file…** shows the clip-by-clip
@@ -41,13 +41,17 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
   ```
   timelines edit.omf                      # writes edit.aaf next to it
   timelines -o ~/AAFs *.omf               # batch into a folder
+  timelines --link-media edit.omf         # link the AAF to a 'edit Media' folder instead of embedding the audio
   timelines --dump edit.omf               # list the tracks and clips without converting
   timelines --export-wav ~/WAV edit.omf   # one WAV per track (add --clips for one per clip, --bits 16|24|32)
   timelines --check edit.omf              # check that the audio is present, readable and long enough
   timelines --compare edit.omf edit.aaf   # clip-by-clip differences (exit status 1 if there are any)
   ```
 
-* **`timelines` library crate**: `timelines::convert_file(input, output)` for use from other Rust code.
+* **Embedded or linked audio**: AAF export is self-contained by default. Choose **Link media** (viewer) or the
+  Converter's link option (CLI: `--link-media[=DIR]`) to write the audio as WAV/AIFF files into a `<name> Media`
+  folder next to the AAF and link to it. Keep the folder beside the AAF when moving it.
+* **`timelines` library crate**: `timelines::convert_file(input, output)` or `convert_file_with` (with `ConvertOptions`) for use from other Rust code.
 
 Timelines started from the OMF to AAF converter and viewer in simurf/omf2aaf (MIT licence).
 

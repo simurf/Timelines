@@ -7,6 +7,15 @@ use crate::audio;
 use crate::model::Essence;
 use crate::session::{Clip, Session};
 
+/// Spare audio before and after a clip in its source file, in seconds: (head, tail). The tail is
+/// None when the length of the file is not known. None when the clip has no audio file.
+pub fn handles_of(s: &Session, c: &Clip) -> Option<(f64, Option<f64>)> {
+    let src = c.sources.iter().flatten().next()?;
+    let f = &s.files[src.file];
+    let tail = (f.rate > 0.0 && f.length > 0).then(|| f.length as f64 / f.rate - (c.offset + c.len));
+    Some((c.offset, tail))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     Info,
@@ -156,7 +165,54 @@ pub fn media_check(s: &Session, decode: bool) -> MediaReport {
             }
         }
     }
+    delivery_notes(s, &mut rep);
     rep
+}
+
+/// Things that commonly go wrong when a Premiere OMF/AAF reaches a DAW: audio that is not 48 kHz
+/// 16 or 24 bit, nested sequences (which are only flattened here, not in the file), clips with no
+/// handles, and text that did not decode cleanly (AAF stores text as 16-bit UCS-2/UTF-16).
+fn delivery_notes(s: &Session, rep: &mut MediaReport) {
+    let mut note = |severity, what: String| rep.clip_findings.push(Finding { severity, what });
+    let odd_rate: Vec<String> = s.files.iter().filter(|f| f.is_online() && f.rate > 0.0 && (f.rate - 48000.0).abs() > 0.5).map(|f| format!("{} ({:.0} Hz)", f.name, f.rate)).collect();
+    if !odd_rate.is_empty() {
+        note(Severity::Warning, format!("{} audio file(s) are not 48 kHz; for a 48 kHz session recreate the media at 48 kHz: {}", odd_rate.len(), odd_rate.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    let odd_bits: Vec<String> = s.files.iter().filter(|f| f.is_online() && f.bits > 0 && !matches!(f.bits, 16 | 24)).map(|f| format!("{} ({} bit)", f.name, f.bits)).collect();
+    if !odd_bits.is_empty() {
+        note(Severity::Warning, format!("{} audio file(s) are not 16 or 24 bit: {}", odd_bits.len(), odd_bits.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    if s.nested > 0 {
+        note(Severity::Warning, format!("{} clip(s) are nested sequences (nested, merged or multicam clips). They are shown flattened here; flatten and decompile them in the editor before exporting, or the DAW may get the wrong audio on the wrong tracks", s.nested));
+    }
+    // Handles: spare source audio before and after each clip.
+    let (mut total, mut no_head, mut no_tail, mut known_tail) = (0usize, 0usize, 0usize, 0usize);
+    for t in &s.tracks {
+        for c in &t.clips {
+            if let Some((h, tail)) = handles_of(s, c) {
+                total += 1;
+                if h < 0.001 {
+                    no_head += 1;
+                }
+                if let Some(tl) = tail {
+                    known_tail += 1;
+                    if tl < 0.001 {
+                        no_tail += 1;
+                    }
+                }
+            }
+        }
+    }
+    if total > 0 && (no_head > 0 || no_tail > 0) {
+        note(Severity::Info, format!("handles: {no_head} of {total} clips have none at the start{}; clips without handles cannot be extended or crossfaded in the DAW (export with handles if that is needed)", if known_tail > 0 { format!(", {no_tail} of {known_tail} none at the end") } else { String::new() }));
+    }
+    // Text that did not decode cleanly.
+    let bad = |x: &str| x.chars().any(|c| c == '\u{fffd}' || (c.is_control() && c != '\t'));
+    let mut names: Vec<&str> = s.tracks.iter().map(|t| t.name.as_str()).chain(s.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.name.as_str()))).chain(s.files.iter().map(|f| f.name.as_str())).filter(|x| bad(x)).collect();
+    names.dedup();
+    if !names.is_empty() {
+        note(Severity::Warning, format!("{} name(s) contain characters that did not decode cleanly (text encoding), e.g. {:?}", names.len(), names[0]));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -301,6 +357,32 @@ mod tests {
         assert!(c.diffs.iter().any(|d| d.what.contains("different number of clips")));
         assert!(c.diffs.iter().any(|d| d.what.contains("starts at a different time") && d.clip == 1));
         assert!(c.to_csv().lines().count() > 2);
+    }
+
+    #[test]
+    fn delivery_notes_flag_rate_and_nesting() {
+        use crate::model::{AudioContainer, Essence};
+        use crate::session::MediaFile;
+        let mut s = session(vec![clip(0.0, 1.0)]);
+        s.nested = 2;
+        s.files.push(MediaFile { name: "a".into(), locator: None, essence: Essence::External { url: "/nonexistent.wav".into() }, container: AudioContainer::Wave, rate: 44100.0, channels: 1, bits: 16, length: 44100 });
+        let r = media_check(&s, false);
+        let text = r.to_text();
+        assert!(text.contains("not 48 kHz"), "{text}");
+        assert!(text.contains("nested sequences"), "{text}");
+    }
+
+    #[test]
+    fn handles_are_the_spare_audio_around_a_clip() {
+        use crate::model::{AudioContainer, Essence};
+        use crate::session::{MediaFile, Source};
+        let mut s = session(vec![clip(5.0, 1.0)]);
+        s.files.push(MediaFile { name: "a".into(), locator: None, essence: Essence::Missing, container: AudioContainer::Wave, rate: 48000.0, channels: 1, bits: 24, length: 48000 * 4 });
+        s.tracks[0].clips[0].offset = 1.0;
+        s.tracks[0].clips[0].sources = vec![Some(Source { file: 0, channel: 0 })];
+        let (h, t) = handles_of(&s, &s.tracks[0].clips[0]).unwrap();
+        assert_eq!(h, 1.0);
+        assert_eq!(t, Some(2.0));
     }
 
     #[test]

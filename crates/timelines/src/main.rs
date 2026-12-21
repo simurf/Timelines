@@ -17,6 +17,8 @@ OPTIONS:
                           rendered with gain and fades) or one per clip (--clips)
         --clips           With --export-wav: one untouched WAV per clip
         --bits <16|24|32> With --export-wav: sample size (default 24)
+        --link-media[=DIR]  Do not embed the audio: write it as WAV/AIFF files into DIR (default:
+                          NAME Media, next to each AAF) and link the AAF to them
         --check           Check the audio files of each input (missing, undecodable, too short)
         --compare         Compare exactly two files (OMF or AAF) clip by clip
     -h, --help            Show this help
@@ -31,6 +33,7 @@ fn main() -> ExitCode {
     let mut clips = false;
     let mut bits = 24u16;
     let mut check = false;
+    let mut link: Option<Option<PathBuf>> = None;
     let mut compare = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -46,6 +49,8 @@ fn main() -> ExitCode {
             "--clips" => clips = true,
             "--bits" => bits = args.next().and_then(|b| b.parse().ok()).unwrap_or(24),
             "--check" => check = true,
+            "--link-media" => link = Some(None),
+            a if a.starts_with("--link-media=") => link = Some(Some(PathBuf::from(&a["--link-media=".len()..]))),
             "--compare" => compare = true,
             _ => inputs.push(PathBuf::from(a)),
         }
@@ -134,13 +139,22 @@ fn main() -> ExitCode {
             failed += 1;
             continue;
         }
-        match timelines::convert_file(input, &out) {
+        let media = match &link {
+            None => timelines::Media::Embed,
+            Some(None) => timelines::Media::Link { folder: timelines::default_media_folder(&out) },
+            Some(Some(d)) if inputs.len() > 1 => timelines::Media::Link { folder: d.join(out.file_stem().unwrap_or_default()) },
+            Some(Some(d)) => timelines::Media::Link { folder: d.clone() },
+        };
+        match timelines::convert_file_with(input, &out, &timelines::ConvertOptions { media }) {
             Ok(r) => {
                 println!(
                     "{} -> {}\n  sequence \"{}\": {} audio tracks, {} clips, {} fades, {} clip gain changes, {} embedded / {} external / {} missing audio files",
                     input.display(), out.display(), r.sequence, r.tracks, r.clips, r.fades, r.gain_changes,
                     r.embedded_files, r.external_files, r.missing_files
                 );
+                if let Some(f) = &r.media_folder {
+                    println!("  linked {} audio file{} in {}", r.linked_files, if r.linked_files == 1 { "" } else { "s" }, f.display());
+                }
                 for w in &r.warnings {
                     println!("  note: {w}");
                 }
