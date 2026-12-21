@@ -32,13 +32,14 @@ jobs:
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           BIN=target/${{ matrix.target }}/release
-          # The zip holds a Timelines folder with the app and the licences of its built-in fonts.
+          # The zip holds a Timelines folder with the app and a Licences folder (font licences and the
+          # third-party notices shown under About > Licences).
           # The command line tool is renamed so it can sit next to Timelines.exe (Windows file
           # names ignore case).
           rm -rf dist && mkdir -p dist/Timelines/Licences
           cp "$BIN/timelines-app.exe" dist/Timelines/Timelines.exe
           cp "$BIN/timelines.exe" dist/Timelines/timelines-cli.exe
-          cp crates/timelines-app/assets/fonts/*-LICENSE.txt dist/Timelines/Licences/
+          cp crates/timelines-app/assets/fonts/*-LICENSE.txt crates/timelines-app/assets/THIRD-PARTY-NOTICES.txt dist/Timelines/Licences/
           ZIP="Timelines-${VERSION}-windows-${{ matrix.label }}.zip"
           (cd dist && 7z a -tzip "$ZIP" Timelines > /dev/null)
           echo "Built: dist/$ZIP"
