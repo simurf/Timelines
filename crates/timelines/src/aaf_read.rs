@@ -7,8 +7,7 @@
 //! (Avid, Pro Tools) still open.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
@@ -16,7 +15,7 @@ use uuid::Uuid;
 use crate::model::*;
 use crate::Error;
 
-type Cf = cfb::CompoundFile<BufReader<File>>;
+type Cf = cfb::CompoundFile<crate::cfb_repair::Reader>;
 
 const SF_STREAM: u16 = 0x42;
 const SF_STRONG: u16 = 0x22;
@@ -169,10 +168,9 @@ pub struct AafFile {
 
 impl AafFile {
     pub fn open(path: &Path) -> Result<AafFile, Error> {
-        let f = File::open(path)?;
-        let cf = cfb::CompoundFile::open(BufReader::new(f))
+        let (cf, repaired) = crate::cfb_repair::open_read(path)
             .map_err(|e| Error::NotOmf(format!("not an AAF (structured storage) file: {e}")))?;
-        let a = AafFile {
+        let mut a = AafFile {
             path: path.to_path_buf(),
             cf,
             warnings: Vec::new(),
@@ -181,6 +179,9 @@ impl AafFile {
         };
         if !a.cf.exists("/Header-2") {
             return Err(Error::NotOmf("this structured storage file is not an AAF (no header)".into()));
+        }
+        if repaired {
+            a.warn("the file's FAT index (DIFAT) was not closed off properly by the program that wrote it; read it anyway".into());
         }
         Ok(a)
     }
@@ -606,8 +607,7 @@ impl AafFile {
 
     /// Reads a whole stream (used for embedded essence).
     pub fn read_stream(path: &Path, stream: &str) -> Result<Vec<u8>, Error> {
-        let f = File::open(path)?;
-        let mut cf = cfb::CompoundFile::open(BufReader::new(f))?;
+        let (mut cf, _) = crate::cfb_repair::open_read(path)?;
         let mut buf = Vec::new();
         cf.open_stream(stream)?.read_to_end(&mut buf)?;
         Ok(buf)

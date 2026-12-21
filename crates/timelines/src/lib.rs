@@ -9,6 +9,7 @@
 pub mod aaf;
 pub mod aaf_read;
 pub mod bento;
+pub mod cfb_repair;
 pub mod model;
 pub mod omf;
 pub mod prepare;
