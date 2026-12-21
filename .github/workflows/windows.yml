@@ -1,0 +1,54 @@
+name: Build Windows app
+on:
+  push:
+    branches: [main]
+    tags: ["v*", "[0-9]*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    # One build per processor: x64 (Intel/AMD) and arm64 (Windows on ARM, e.g. Snapdragon).
+    # Both are built on the x64 runner; the arm64 one is cross-compiled.
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            label: x64
+          - target: aarch64-pc-windows-msvc
+            label: arm64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --release --target ${{ matrix.target }} -p timelines-app -p timelines
+      - name: Package
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          BIN=target/${{ matrix.target }}/release
+          # The zip holds a Timelines folder with the app and the licences of its built-in fonts.
+          # The command line tool is renamed so it can sit next to Timelines.exe (Windows file
+          # names ignore case).
+          rm -rf dist && mkdir -p dist/Timelines/Licences
+          cp "$BIN/timelines-app.exe" dist/Timelines/Timelines.exe
+          cp "$BIN/timelines.exe" dist/Timelines/timelines-cli.exe
+          cp crates/timelines-app/assets/fonts/*-LICENSE.txt dist/Timelines/Licences/
+          ZIP="Timelines-${VERSION}-windows-${{ matrix.label }}.zip"
+          (cd dist && 7z a -tzip "$ZIP" Timelines > /dev/null)
+          echo "Built: dist/$ZIP"
+          ls -l dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Timelines-windows-${{ matrix.label }}
+          path: dist/*.zip
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*.zip
