@@ -533,6 +533,8 @@ fn write_aaf(input: &Path, tmp: &Path, writes: &[(String, Vec<u8>)]) -> Result<(
         }
     }
     std::fs::copy(input, tmp)?;
+    // Fix a badly closed DIFAT in the copy, so the saved AAF is valid structured storage.
+    crate::cfb_repair::repair_in_place(tmp)?;
     let mut cf = cfb::open_rw(tmp)?;
     for (p, data) in writes {
         let mut s = cf.open_stream(p)?;
