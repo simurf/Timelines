@@ -13,6 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo test -p timelines
+      # The licences listed under About > Licences: warn if a dependency change needs them regenerated.
+      - name: Check third-party notices
+        run: python3 tools/make_notices.py --check || echo "::warning::THIRD-PARTY-NOTICES.txt is out of date. Run python3 tools/make_notices.py and commit the result."
   mac:
     runs-on: macos-latest
     steps:

@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod convert;
 #[cfg(target_os = "macos")]
 mod mac_open;
@@ -29,6 +30,7 @@ struct App {
     viewer: viewer::Viewer,
     converter: convert::Converter,
     theme: egui::ThemePreference,
+    about: about::About,
 }
 
 impl App {
@@ -47,6 +49,7 @@ impl App {
         opened::set_context(&cc.egui_ctx);
         App {
             theme,
+            about: about::About::default(),
             tab: Tab::Viewer,
             viewer: viewer::Viewer::new(),
             converter: convert::Converter::new(),
@@ -112,6 +115,10 @@ impl eframe::App for App {
                     ui.add_space(18.0);
                     theme::segmented(ui, &mut self.tab, &[(Tab::Viewer, "Viewer and player"), (Tab::Batch, "Batch convert")], egui::FontId::proportional(13.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::ghost(ui, true, "About").on_hover_text("Version and licences").clicked() {
+                            self.about.open = true;
+                        }
+                        ui.add_space(10.0);
                         let opts = [
                             (egui::ThemePreference::System, "Auto"),
                             (egui::ThemePreference::Light, "Light"),
@@ -129,6 +136,7 @@ impl eframe::App for App {
             Tab::Viewer => self.viewer.ui(root),
             Tab::Batch => self.converter.ui(root),
         }
+        self.about.ui(&ctx);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let r = ctx.content_rect();
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
@@ -145,7 +153,7 @@ impl eframe::App for App {
 }
 
 /// The app's mark: a rounded accent square with a small waveform.
-fn brand_mark(ui: &mut egui::Ui) {
+pub fn brand_mark(ui: &mut egui::Ui) {
     let p = theme::pal(ui.ctx());
     let (r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
     let painter = ui.painter();

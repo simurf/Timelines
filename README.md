@@ -129,3 +129,10 @@ Other platforms: `cargo build --release` builds both binaries for the machine yo
 
 Format references: the OMF Interchange Specification 2.1, the AAF Object Specification 1.1,
 the Omfoo and Ardour OMF readers, and pyaaf2 and LibAAF for the AAF side.
+
+## Third-party licences
+
+The app shows the licences of every font, library and data file built into it under **About**, and
+the release zips carry the same text in their `Licences` folder
+(`crates/timelines-app/assets/THIRD-PARTY-NOTICES.txt`). After changing dependencies, run
+`python3 tools/make_notices.py` and commit the result; the Mac workflow warns when it is out of date.

@@ -85,8 +85,9 @@ for i in "${!TARGETS[@]}"; do
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Licences"
   cp "target/$t/release/timelines-app" "$APP/Contents/MacOS/Timelines"
   cp "target/$t/release/timelines" "dist/timelines-$label"
-  # Licences of the fonts built into the app (SIL Open Font Licence).
-  cp crates/timelines-app/assets/fonts/*-LICENSE.txt "$APP/Contents/Resources/Licences/"
+  # Licences of the fonts built into the app, and of every font, library and data file in it
+  # (the same text as About > Licences; made by tools/make_notices.py).
+  cp crates/timelines-app/assets/fonts/*-LICENSE.txt crates/timelines-app/assets/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/Licences/"
   write_info_plist "$APP"
 done
 
