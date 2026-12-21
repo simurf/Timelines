@@ -11,6 +11,7 @@ use timelines::audio::Pcm;
 use timelines::model::{Essence, Project};
 use timelines::session::{self, Session};
 
+use crate::dialog::{Dialog, Kind};
 use crate::player::{Mix, Player};
 use crate::tc::{self, RATES};
 use crate::theme;
@@ -40,6 +41,14 @@ fn peaks_of(p: &Pcm) -> Peaks {
             .collect()
     };
     Peaks { fine: make(FINE), coarse: make(COARSE) }
+}
+
+/// What an open or save dialog's answer is for.
+enum Ask {
+    Open,
+    LinkAudio,
+    ClipReport,
+    Convert(PathBuf),
 }
 
 enum Loaded {
@@ -73,6 +82,7 @@ pub struct Viewer {
     show_diag: bool,
     prep: crate::prep::Prep,
     tools: crate::tools::Tools,
+    dialog: Dialog<Ask>,
     scrubbing: bool,
     fit_next: bool,
 }
@@ -111,6 +121,7 @@ impl Viewer {
             show_diag: false,
             prep: Default::default(),
             tools: Default::default(),
+            dialog: Dialog::default(),
             scrubbing: false,
             fit_next: true,
         }
@@ -298,9 +309,25 @@ impl Viewer {
     }
 
     fn link_audio(&mut self, ctx: &egui::Context) {
-        let Some(files) = rfd::FileDialog::new().add_filter("Audio", &["wav", "aif", "aiff", "aifc", "bwf"]).pick_files() else {
-            return;
-        };
+        self.dialog.open(ctx, Ask::LinkAudio, Kind::Files, rfd::AsyncFileDialog::new().add_filter("Audio", &["wav", "aif", "aiff", "aifc", "bwf"]));
+    }
+
+    fn open_dialog(&mut self, ctx: &egui::Context) {
+        self.dialog.open(ctx, Ask::Open, Kind::File, rfd::AsyncFileDialog::new().add_filter("OMF or AAF", &["omf", "omfi", "aaf"]));
+    }
+
+    /// Acts on the answer from an open or save dialog, once it has closed.
+    fn dialog_answer(&mut self, ctx: &egui::Context) {
+        let Some((ask, paths)) = self.dialog.take() else { return };
+        match ask {
+            Ask::Open => self.open(&paths[0], ctx),
+            Ask::LinkAudio => self.link_audio_files(&paths, ctx),
+            Ask::ClipReport => self.clip_report_to(&paths[0]),
+            Ask::Convert(path) => self.convert_to(&path, &paths[0]),
+        }
+    }
+
+    fn link_audio_files(&mut self, files: &[PathBuf], ctx: &egui::Context) {
         let Some(s) = &mut self.session else { return };
         let mut linked = Vec::new();
         for (i, f) in s.files.iter_mut().enumerate() {
@@ -332,29 +359,33 @@ impl Viewer {
         self.status = format!("Linked {n} audio files. {}", self.status);
     }
 
-    fn clip_report(&mut self) {
+    fn clip_report(&mut self, ctx: &egui::Context) {
         let Some(s) = &self.session else { return };
         let name = format!("{} clips.csv", s.name.replace(['/', ':'], "-"));
-        let Some(out) = rfd::FileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]).save_file() else { return };
+        self.dialog.open(ctx, Ask::ClipReport, Kind::Save, rfd::AsyncFileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]));
+    }
+
+    fn clip_report_to(&mut self, out: &Path) {
+        let Some(s) = &self.session else { return };
         let csv = s.clip_report(|t| self.tc_at(t));
-        self.status = match std::fs::write(&out, csv) {
+        self.status = match std::fs::write(out, csv) {
             Ok(()) => format!("Saved the clip report to {}", out.display()),
             Err(e) => format!("Could not save the clip report: {e}"),
         };
     }
 
-    fn convert(&mut self) {
+    fn convert(&mut self, ctx: &egui::Context) {
         let Some(path) = self.path.clone() else { return };
         let def = timelines::default_output(&path);
-        let Some(out) = rfd::FileDialog::new()
+        let d = rfd::AsyncFileDialog::new()
             .set_directory(def.parent().unwrap_or(Path::new(".")))
             .set_file_name(def.file_name().unwrap_or_default().to_string_lossy())
-            .add_filter("AAF", &["aaf"])
-            .save_file()
-        else {
-            return;
-        };
-        self.status = match timelines::convert_file(&path, &out) {
+            .add_filter("AAF", &["aaf"]);
+        self.dialog.open(ctx, Ask::Convert(path), Kind::Save, d);
+    }
+
+    fn convert_to(&mut self, path: &Path, out: &Path) {
+        self.status = match timelines::convert_file(path, out) {
             Ok(r) => format!(
                 "Saved {}: {} tracks, {} clips, {} fades, {} clip gains",
                 out.file_name().unwrap_or_default().to_string_lossy(),
@@ -405,6 +436,8 @@ impl Viewer {
     pub fn ui(&mut self, root: &mut egui::Ui) {
         let ctx = root.ctx().clone();
         self.poll();
+        self.dialog_answer(&ctx);
+        self.prep.dialog_answer();
         if let Some(msg) = self.tools.poll(&ctx) {
             self.status = msg;
         }
@@ -423,9 +456,7 @@ impl Viewer {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
                 if theme::primary(ui, "Open file…").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("OMF or AAF", &["omf", "omfi", "aaf"]).pick_file() {
-                        self.open(&f, &ctx);
-                    }
+                    self.open_dialog(&ctx);
                 }
                 ui.add_space(6.0);
                 if let Some(path) = &self.path {
@@ -444,11 +475,11 @@ impl Viewer {
                         ui.menu_button("Tools", |ui| self.tools.menu(ui, self.session.as_ref(), &ctx));
                     });
                     if ui.add_enabled(has, egui::Button::new("Clip report (CSV)")).clicked() {
-                        self.clip_report();
+                        self.clip_report(&ctx);
                     }
                     let is_omf = self.path.as_ref().map(|p| crate::convert::is_omf(p)).unwrap_or(false);
                     if is_omf && theme::outline(ui, true, "Convert to AAF…").clicked() {
-                        self.convert();
+                        self.convert(&ctx);
                     }
                     ui.add_space(8.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1166,10 +1197,8 @@ impl Viewer {
         let br = Rect::from_center_size(c + Vec2::new(0.0, 92.0), Vec2::new(130.0, 32.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)));
         if theme::primary(&mut child, "Choose a file…").clicked() {
-            if let Some(f) = rfd::FileDialog::new().add_filter("OMF or AAF", &["omf", "omfi", "aaf"]).pick_file() {
-                let ctx = ui.ctx().clone();
-                self.open(&f, &ctx);
-            }
+            let ctx = ui.ctx().clone();
+            self.open_dialog(&ctx);
         }
         if !self.status.is_empty() && self.path.is_some() {
             painter.text(c + Vec2::new(0.0, 136.0), Align2::CENTER_CENTER, &self.status, FontId::proportional(12.5), p.err);

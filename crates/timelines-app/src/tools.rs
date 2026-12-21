@@ -10,6 +10,7 @@ use timelines::check::{Comparison, MediaReport, Severity};
 use timelines::export::{ExportOptions, ExportReport, Mode};
 use timelines::session::Session;
 
+use crate::dialog::{Dialog, Kind};
 use crate::theme;
 
 enum Done {
@@ -29,11 +30,31 @@ pub struct Tools {
     show_compare: bool,
     /// Bits per sample for exported WAV files: 16, 24 or 32 (24 when unset).
     bits: Option<u16>,
+    dialog: Dialog<Ask>,
+}
+
+/// What an open or save dialog's answer is for.
+enum Ask {
+    Export(Mode, Session),
+    Compare(Session),
+    SaveCsv(String),
 }
 
 impl Tools {
     /// Collects a finished job. Returns a message for the status line when one finished.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<String> {
+        if let Some((ask, paths)) = self.dialog.take() {
+            let path = paths[0].clone();
+            match ask {
+                Ask::Export(mode, s) => self.export_to(s, mode, path, ctx),
+                Ask::Compare(s) => self.compare_to(s, path, ctx),
+                Ask::SaveCsv(csv) => {
+                    if let Err(e) = std::fs::write(&path, format!("\u{feff}{csv}")) {
+                        return Some(format!("Could not save {}: {e}", path.display()));
+                    }
+                }
+            }
+        }
         let rx = self.rx.as_ref()?;
         match rx.try_recv() {
             Ok(done) => {
@@ -88,8 +109,10 @@ impl Tools {
 
     fn export(&mut self, s: &Session, mode: Mode, ctx: &egui::Context) {
         let title = if mode == Mode::Tracks { "Choose a folder for the track WAV files" } else { "Choose a folder for the clip WAV files" };
-        let Some(dir) = rfd::FileDialog::new().set_title(title).pick_folder() else { return };
-        let s = s.clone();
+        self.dialog.open(ctx, Ask::Export(mode, s.clone()), Kind::Folder, rfd::AsyncFileDialog::new().set_title(title));
+    }
+
+    fn export_to(&mut self, s: Session, mode: Mode, dir: PathBuf, ctx: &egui::Context) {
         let o = ExportOptions { mode, bits: self.bits.unwrap_or(24) };
         self.spawn(ctx, "Exporting WAV files…", move || {
             // A subfolder named after the sequence keeps exports from different files apart.
@@ -105,8 +128,10 @@ impl Tools {
     }
 
     fn compare_with(&mut self, s: &Session, ctx: &egui::Context) {
-        let Some(other) = rfd::FileDialog::new().set_title("Compare with…").add_filter("OMF or AAF", &["omf", "omfi", "aaf"]).pick_file() else { return };
-        let a = s.clone();
+        self.dialog.open(ctx, Ask::Compare(s.clone()), Kind::File, rfd::AsyncFileDialog::new().set_title("Compare with…").add_filter("OMF or AAF", &["omf", "omfi", "aaf"]));
+    }
+
+    fn compare_to(&mut self, a: Session, other: PathBuf, ctx: &egui::Context) {
         let label = other.file_name().unwrap_or_default().to_string_lossy().to_string();
         self.spawn(ctx, "Comparing files…", move || {
             Done::Compare(timelines::open_session(&other).map(|b| (label, timelines::check::compare(&a, &b, 0.001))).map_err(|e| e.to_string()))
@@ -216,9 +241,7 @@ impl Tools {
                             ctx.copy_text(text.clone());
                         }
                         if ui.add_enabled(!c.is_same(), egui::Button::new("Save CSV…")).clicked() {
-                            if let Some(out) = rfd::FileDialog::new().set_file_name("differences.csv").add_filter("CSV", &["csv"]).save_file() {
-                                let _ = std::fs::write(out, format!("\u{feff}{csv}"));
-                            }
+                            self.dialog.open(ctx, Ask::SaveCsv(csv.clone()), Kind::Save, rfd::AsyncFileDialog::new().set_file_name("differences.csv").add_filter("CSV", &["csv"]));
                         }
                     });
                     ui.add_space(4.0);

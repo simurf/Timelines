@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Rect, RichText, Stroke};
 
+use crate::dialog::{Dialog, Kind};
 use crate::theme;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,13 @@ pub struct Converter {
     dest: Dest,
     folder: Option<PathBuf>,
     replace: bool,
+    dialog: Dialog<Ask>,
+}
+
+/// What an open dialog's answer is for.
+enum Ask {
+    Folder,
+    AddFiles,
 }
 
 pub fn is_omf(p: &Path) -> bool {
@@ -71,6 +79,7 @@ impl Converter {
             busy: Arc::new(Mutex::new(false)),
             dest: Dest::BesideOriginal,
             folder: None,
+            dialog: Dialog::default(),
             replace: false,
         }
     }
@@ -132,6 +141,11 @@ impl Converter {
 impl Converter {
     pub fn ui(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
+        match self.dialog.take() {
+            Some((Ask::Folder, mut paths)) => self.folder = paths.pop(),
+            Some((Ask::AddFiles, paths)) => self.add(paths),
+            None => {}
+        }
         let p = theme::pal(ctx);
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
         let busy = *self.busy.lock().unwrap();
@@ -170,9 +184,7 @@ impl Converter {
                                     None => resp,
                                 };
                                 if resp.clicked() {
-                                    if let Some(f) = rfd::FileDialog::new().pick_folder() {
-                                        self.folder = Some(f);
-                                    }
+                                    self.dialog.open(ctx, Ask::Folder, Kind::Folder, rfd::AsyncFileDialog::new());
                                 }
                             }
                         });
@@ -251,9 +263,7 @@ impl Converter {
                 }
                 if resp.clicked() && !busy {
                     drop(jobs);
-                    if let Some(files) = rfd::FileDialog::new().add_filter("OMF", &["omf", "OMF", "omfi"]).pick_files() {
-                        self.add(files);
-                    }
+                    self.dialog.open(ctx, Ask::AddFiles, Kind::Files, rfd::AsyncFileDialog::new().add_filter("OMF", &["omf", "OMF", "omfi"]));
                 }
                 return;
             }

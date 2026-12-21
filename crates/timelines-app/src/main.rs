@@ -4,6 +4,7 @@
 
 mod about;
 mod convert;
+mod dialog;
 #[cfg(target_os = "macos")]
 mod mac_open;
 mod opened;
