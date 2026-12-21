@@ -76,8 +76,9 @@ On a Mac with [Rust](https://rustup.rs) and the Xcode command line tools:
 scripts/build-mac-app.sh
 ```
 
-That writes `dist/Timelines.app`, a universal (Apple Silicon and Intel) app, plus the
-`dist/timelines` command line tool. With no signing details the app is signed ad hoc, not notarised,
+That builds the app and the command line tool twice, once for Apple Silicon and once for Intel Macs:
+`dist/Timelines-<version>-mac-apple-silicon.zip` and `dist/Timelines-<version>-mac-intel.zip`, plus
+the tools `dist/timelines-apple-silicon` and `dist/timelines-intel`. With no signing details the app is signed ad hoc, not notarised,
 so the first time it is opened from a download macOS asks: right-click it and choose **Open**.
 
 To sign with a Developer ID certificate, set `MACOS_SIGN_IDENTITY` to the certificate's name (for

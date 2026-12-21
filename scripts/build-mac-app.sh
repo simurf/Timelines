@@ -1,29 +1,23 @@
 #!/bin/bash
-# Builds "Timelines.app" (Apple Silicon + Intel) and the timelines command line tool on a Mac.
+# Builds "Timelines.app" and the timelines command line tool on a Mac, once for Apple Silicon and
+# once for Intel, each zipped with the chip in its name.
 # Needs Rust (https://rustup.rs) and the Xcode command line tools (xcode-select --install).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-APP="dist/Timelines.app"
+# Rust target and the label used in folder and file names, one pair per chip.
 TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
+LABELS=(apple-silicon intel)
 
 rustup target add "${TARGETS[@]}"
 for t in "${TARGETS[@]}"; do
   MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --target "$t" -p timelines-app -p timelines
 done
 
-rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-lipo -create -output "$APP/Contents/MacOS/Timelines" \
-  target/aarch64-apple-darwin/release/timelines-app target/x86_64-apple-darwin/release/timelines-app
-lipo -create -output dist/timelines \
-  target/aarch64-apple-darwin/release/timelines target/x86_64-apple-darwin/release/timelines
-
-# Licences of the fonts built into the app (SIL Open Font Licence).
-mkdir -p "$APP/Contents/Resources/Licences"
-cp crates/timelines-app/assets/fonts/*-LICENSE.txt "$APP/Contents/Resources/Licences/"
-
-cat > "$APP/Contents/Info.plist" <<PLIST
+# Writes the app's Info.plist into the bundle given as $1.
+write_info_plist() {
+  cat > "$1/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -81,32 +75,55 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+}
+
+# dist/<label>/Timelines.app and dist/timelines-<label> for each chip.
+rm -rf dist && mkdir -p dist
+for i in "${!TARGETS[@]}"; do
+  t=${TARGETS[$i]}; label=${LABELS[$i]}
+  APP="dist/$label/Timelines.app"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Licences"
+  cp "target/$t/release/timelines-app" "$APP/Contents/MacOS/Timelines"
+  cp "target/$t/release/timelines" "dist/timelines-$label"
+  # Licences of the fonts built into the app (SIL Open Font Licence).
+  cp crates/timelines-app/assets/fonts/*-LICENSE.txt "$APP/Contents/Resources/Licences/"
+  write_info_plist "$APP"
+done
 
 # Signing. With MACOS_SIGN_IDENTITY set (a "Developer ID Application: ..." certificate in a keychain)
-# the app and tool are signed with the hardened runtime and a secure timestamp. Without it they get
+# the apps and tools are signed with the hardened runtime and a secure timestamp. Without it they get
 # an ad-hoc signature, which Apple Silicon Macs need to run them at all (not notarised).
 # The app only plays audio, so the hardened runtime needs no extra entitlements.
-ZIP="Timelines-${VERSION}-mac.zip"
 if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
   echo "Signing with: $MACOS_SIGN_IDENTITY"
-  codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" dist/timelines
-  codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$APP"
-  codesign --verify --strict --verbose=2 "$APP"
-  codesign --verify --strict --verbose=2 dist/timelines
 else
   echo "No MACOS_SIGN_IDENTITY: ad-hoc signing (not notarised)."
-  codesign --force --deep --sign - "$APP"
-  codesign --force --sign - dist/timelines
 fi
+for label in "${LABELS[@]}"; do
+  APP="dist/$label/Timelines.app"; TOOL="dist/timelines-$label"
+  if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
+    codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$TOOL"
+    codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$APP"
+    codesign --verify --strict --verbose=2 "$APP"
+    codesign --verify --strict --verbose=2 "$TOOL"
+  else
+    codesign --force --deep --sign - "$APP"
+    codesign --force --sign - "$TOOL"
+  fi
+done
 
 # Notarising. Needs a Developer ID signature plus APPLE_ID, APPLE_APP_PASSWORD (an app-specific
-# password) and APPLE_TEAM_ID. The app and the tool go to Apple in one zip; the app then gets the
-# ticket stapled to it so it opens offline. A bare tool can't hold a ticket: Gatekeeper looks it up
-# online the first time it runs.
+# password) and APPLE_TEAM_ID. Both apps and both tools go to Apple in one zip, so there is one wait;
+# each app then gets the ticket stapled to it so it opens offline. A bare tool can't hold a ticket:
+# Gatekeeper looks it up online the first time it runs.
 if [[ -n "${MACOS_SIGN_IDENTITY:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
   SUBMIT="dist/notarise.zip"
   rm -rf dist/notarise && mkdir dist/notarise
-  ditto "$APP" "dist/notarise/Timelines.app" && cp dist/timelines dist/notarise/
+  for label in "${LABELS[@]}"; do
+    mkdir "dist/notarise/$label"
+    ditto "dist/$label/Timelines.app" "dist/notarise/$label/Timelines.app"
+    cp "dist/timelines-$label" "dist/notarise/$label/"
+  done
   (cd dist/notarise && ditto -c -k --sequesterRsrc . ../notarise.zip)
   rm -rf dist/notarise
   echo "Sending to Apple for notarising (this usually takes a few minutes)..."
@@ -123,13 +140,20 @@ if [[ -n "${MACOS_SIGN_IDENTITY:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_PAS
     fi
     exit 1
   fi
-  xcrun stapler staple "$APP"
-  xcrun stapler validate "$APP"
-  spctl --assess --type execute --verbose=4 "$APP"
+  for label in "${LABELS[@]}"; do
+    APP="dist/$label/Timelines.app"
+    xcrun stapler staple "$APP"
+    xcrun stapler validate "$APP"
+    # The runner is Apple Silicon, where Gatekeeper can still assess the Intel app.
+    spctl --assess --type execute --verbose=4 "$APP"
+  done
   echo "Notarised and stapled."
 elif [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
   echo "Signed but not notarised: APPLE_ID, APPLE_APP_PASSWORD or APPLE_TEAM_ID is missing."
 fi
 
-(cd dist && ditto -c -k --keepParent "Timelines.app" "$ZIP")
-echo "Built: $APP and dist/timelines"
+for label in "${LABELS[@]}"; do
+  ZIP="Timelines-${VERSION}-mac-${label}.zip"
+  (cd "dist/$label" && ditto -c -k --keepParent "Timelines.app" "../$ZIP")
+  echo "Built: dist/$ZIP and dist/timelines-$label"
+done
