@@ -218,7 +218,11 @@ impl Tools {
                                 }
                             }
                             for f in &r.clip_findings {
-                                let c = if f.severity == Severity::Problem { p.err } else { p.solo };
+                                let c = match f.severity {
+                                    Severity::Problem => p.err,
+                                    Severity::Warning => p.solo,
+                                    Severity::Info => p.text_dim,
+                                };
                                 ui.label(RichText::new(&f.what).monospace().size(11.5).color(c));
                             }
                         });

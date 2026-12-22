@@ -57,6 +57,7 @@ enum Loaded {
 
 pub struct Viewer {
     path: Option<PathBuf>,
+    link_media: bool,
     project: Option<Project>,
     comps: Vec<(usize, String)>,
     comp: usize,
@@ -96,6 +97,7 @@ impl Viewer {
         };
         Viewer {
             path: None,
+            link_media: false,
             project: None,
             comps: Vec::new(),
             comp: 0,
@@ -385,7 +387,12 @@ impl Viewer {
     }
 
     fn convert_to(&mut self, path: &Path, out: &Path) {
-        self.status = match timelines::convert_file(path, out) {
+        let media = if self.link_media {
+            timelines::Media::Link { folder: timelines::default_media_folder(out) }
+        } else {
+            timelines::Media::Embed
+        };
+        self.status = match timelines::convert_file_with(path, out, &timelines::ConvertOptions { media }) {
             Ok(r) => format!(
                 "Saved {}: {} tracks, {} clips, {} fades, {} clip gains",
                 out.file_name().unwrap_or_default().to_string_lossy(),
@@ -393,7 +400,10 @@ impl Viewer {
                 r.clips,
                 r.fades,
                 r.gain_changes
-            ),
+            ) + &match (&r.media_folder, r.linked_files) {
+                (Some(d), n) => format!(", {n} audio files linked in {}", d.display()),
+                _ => ", audio embedded".to_string(),
+            },
             Err(e) => format!("Conversion failed: {e}"),
         };
     }
@@ -480,6 +490,9 @@ impl Viewer {
                     let is_omf = self.path.as_ref().map(|p| crate::convert::is_omf(p)).unwrap_or(false);
                     if is_omf && theme::outline(ui, true, "Convert to AAF…").clicked() {
                         self.convert(&ctx);
+                    }
+                    if is_omf {
+                        ui.checkbox(&mut self.link_media, "Link media").on_hover_text("Write the audio to a media folder next to the AAF and link to it, instead of embedding it in the AAF");
                     }
                     ui.add_space(8.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

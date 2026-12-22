@@ -17,7 +17,8 @@ jobs:
       - name: Check third-party notices
         run: python3 tools/make_notices.py --check || echo "::warning::THIRD-PARTY-NOTICES.txt is out of date. Run python3 tools/make_notices.py and commit the result."
   mac:
-    runs-on: macos-latest
+    # An Intel Mac: GitHub often has no Apple Silicon ones free. It builds both versions either way.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       # Developer ID signing, only when the repository has the certificate secrets.
