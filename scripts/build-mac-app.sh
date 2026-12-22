@@ -145,7 +145,7 @@ if [[ -n "${MACOS_SIGN_IDENTITY:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_PAS
     APP="dist/$label/Timelines.app"
     xcrun stapler staple "$APP"
     xcrun stapler validate "$APP"
-    # The runner is Apple Silicon, where Gatekeeper can still assess the Intel app.
+    # Gatekeeper checks the signature and ticket, so either kind of Mac can assess both apps.
     spctl --assess --type execute --verbose=4 "$APP"
   done
   echo "Notarised and stapled."
