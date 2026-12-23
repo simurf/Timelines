@@ -83,7 +83,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ffmpeg-bin
-          key: ffmpeg-mac-${{ hashFiles('scripts/build-ffmpeg-mac.sh') }}
+          key: ffmpeg-mac-${{ hashFiles('scripts/build-ffmpeg-mac.sh', 'scripts/ffmpeg-common.sh') }}
       - name: Build, sign and notarise
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}

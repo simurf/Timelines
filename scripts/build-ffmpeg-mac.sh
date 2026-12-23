@@ -7,8 +7,8 @@
 # Takes a few minutes. Needs the Xcode command line tools (and nasm for the Intel build, which this
 # script installs with Homebrew if it is missing).
 set -euo pipefail
+source "$(dirname "$0")/ffmpeg-common.sh"
 
-VERSION=7.1.1
 ARCH=${1:?usage: build-ffmpeg-mac.sh <arm64|x86_64> <output folder>}
 OUT=${2:?usage: build-ffmpeg-mac.sh <arm64|x86_64> <output folder>}
 case "$ARCH" in arm64|x86_64) ;; *) echo "unknown chip: $ARCH"; exit 1 ;; esac
@@ -18,20 +18,12 @@ OUT=$(cd "$OUT" && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-echo "Fetching FFmpeg $VERSION source..."
-curl -fsSL "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n$VERSION.tar.gz" -o "$WORK/ffmpeg.tar.gz"
+fetch "$FFMPEG_URL" "$FFMPEG_SHA256" "$WORK/ffmpeg.tar.gz"
 tar -xzf "$WORK/ffmpeg.tar.gz" -C "$WORK"
-cd "$WORK/FFmpeg-n$VERSION"
+cd "$WORK/FFmpeg-n$FFMPEG_VERSION"
 
 FLAGS=(
-  --disable-debug --disable-doc --disable-ffplay --disable-autodetect --disable-network
-  --enable-zlib
-  --disable-avdevice --disable-indevs --disable-outdevs
-  # Only what Timelines asks for on the output side: raw pictures and raw sound.
-  --disable-encoders --enable-encoder=rawvideo,pcm_f32le,pcm_s16le
-  --disable-muxers --enable-muxer=rawvideo,f32le,s16le,null
-  --disable-protocols --enable-protocol=file,pipe
-  --enable-static --disable-shared
+  "${FFMPEG_FLAGS[@]}"
   --extra-cflags=-mmacosx-version-min=11.0
   --extra-ldflags=-mmacosx-version-min=11.0
 )
@@ -42,10 +34,12 @@ if [[ "$ARCH" != "$HOST" ]]; then
 fi
 
 ./configure "${FLAGS[@]}"
+grep -q '^#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h \
+  || { echo "This ffmpeg is not under the LGPL 2.1 or later: the notices would be wrong"; exit 1; }
 make -j"$(sysctl -n hw.ncpu)" ffmpeg ffprobe
 strip -x ffmpeg ffprobe
 cp ffmpeg ffprobe "$OUT/"
 cp COPYING.LGPLv2.1 "$OUT/FFMPEG-COPYING.LGPLv2.1"
-echo "Built ffmpeg $VERSION for $ARCH:"
+echo "Built ffmpeg $FFMPEG_VERSION for $ARCH:"
 file "$OUT/ffmpeg" "$OUT/ffprobe"
 ls -l "$OUT"

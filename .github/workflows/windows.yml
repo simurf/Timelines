@@ -8,7 +8,47 @@ on:
 permissions:
   contents: write
 jobs:
+  # ffmpeg.exe and ffprobe.exe for both processors, cross-compiled on Linux, kept between runs.
+  ffmpeg:
+    strategy:
+      matrix:
+        label: [x64, arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache ffmpeg
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-bin
+          key: ffmpeg-windows-${{ matrix.label }}-${{ hashFiles('scripts/build-ffmpeg-windows.sh', 'scripts/ffmpeg-common.sh') }}
+      - name: Build ffmpeg
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          command -v nasm > /dev/null || { sudo apt-get update && sudo apt-get install -y nasm; }
+          scripts/build-ffmpeg-windows.sh ${{ matrix.label }} ffmpeg-bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-windows-${{ matrix.label }}
+          path: ffmpeg-bin
+  # The source of the ffmpeg programs in the Mac and Windows apps. The LGPL asks for it to be offered
+  # with them, so it goes on every release.
+  ffmpeg-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/package-ffmpeg-source.sh dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Timelines-ffmpeg-source
+          path: dist/*.zip
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*.zip
   windows:
+    needs: [ffmpeg, ffmpeg-source]
     # One build per processor: x64 (Intel/AMD) and arm64 (Windows on ARM, e.g. Snapdragon).
     # Both are built on the x64 runner; the arm64 one is cross-compiled.
     strategy:
@@ -16,10 +56,8 @@ jobs:
         include:
           - target: x86_64-pc-windows-msvc
             label: x64
-            ffmpeg: win64
           - target: aarch64-pc-windows-msvc
             label: arm64
-            ffmpeg: winarm64
     runs-on: windows-latest
     defaults:
       run:
@@ -30,10 +68,10 @@ jobs:
         run: |
           rustup target add ${{ matrix.target }}
           cargo build --release --target ${{ matrix.target }} -p timelines-app -p timelines
-      - name: Fetch ffmpeg
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/fetch-ffmpeg-windows.sh ${{ matrix.ffmpeg }} ffmpeg-bin
+      - uses: actions/download-artifact@v7
+        with:
+          name: ffmpeg-windows-${{ matrix.label }}
+          path: ffmpeg-bin
       - name: Package
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -47,7 +85,7 @@ jobs:
           cp crates/timelines-app/assets/fonts/*-LICENSE.txt dist/Timelines/Licences/
           # The programs that read video, next to Timelines.exe.
           cp ffmpeg-bin/ffmpeg.exe ffmpeg-bin/ffprobe.exe dist/Timelines/
-          cp ffmpeg-bin/FFMPEG-* dist/Timelines/Licences/ 2>/dev/null || true
+          cp ffmpeg-bin/FFMPEG-* dist/Timelines/Licences/
           ZIP="Timelines-${VERSION}-windows-${{ matrix.label }}.zip"
           (cd dist && 7z a -tzip "$ZIP" Timelines > /dev/null)
           echo "Built: dist/$ZIP"

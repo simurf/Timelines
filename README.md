@@ -20,7 +20,8 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
     placed by its start timecode (or at the start of the timeline), its audio appears as a last, muted
     lane with M and S, and an **Offset** in frames moves it against the session without touching any
     file. **Set session start to video timecode** copies the video's start timecode and rate. Video is
-    read by ffmpeg and ffprobe, which ship inside the app (LGPL builds).
+    read by ffmpeg and ffprobe, which ship inside the app (LGPL builds; their source is attached to
+    each release).
   * **Prepare file…** (in the viewer) saves a copy of the open file with any of: the start
     timecode and rate set in the viewer, clips snapped to the nearest frame (each off-frame clip is
     moved by changing the gap in front of it; clips with no gap in front are left alone), and,
