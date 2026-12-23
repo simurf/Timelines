@@ -96,7 +96,7 @@ pub fn media_check(s: &Session, decode: bool) -> MediaReport {
     }
     for (i, f) in s.files.iter().enumerate() {
         let kind = match &f.essence {
-            Essence::Embedded { .. } => "embedded",
+            Essence::Embedded { .. } | Essence::Memory { .. } => "embedded",
             Essence::External { .. } => "external",
             Essence::AafStream { .. } => "AAF stream",
             Essence::Missing => "offline",

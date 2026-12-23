@@ -584,7 +584,7 @@ impl AafFile {
                     segment,
                 });
             }
-            mobs.push(Mob { id, name: m.string(0x4402), kind, slots });
+            mobs.push(Mob { id, name: m.string(0x4402), kind, slots, comments: Vec::new() });
         }
         if !mobs.iter().any(|m| matches!(m.kind, MobKind::Composition)) {
             return Err(Error::Unsupported("the AAF contains no composition (sequence)".into()));
@@ -602,7 +602,7 @@ impl AafFile {
             .find(|m| matches!(m.kind, MobKind::Composition))
             .and_then(|m| m.name.clone())
             .unwrap_or_else(|| self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-        Ok(Project { name, mobs, warnings: std::mem::take(&mut self.warnings) })
+        Ok(Project { origin: None, name, mobs, warnings: std::mem::take(&mut self.warnings) })
     }
 
     /// Reads a whole stream (used for embedded essence).

@@ -16,13 +16,24 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
     offsets, gain and fades; **Diagnostics** shows what was read from the file; **Link audio
     files…** points missing external audio at files on disk; **Convert to AAF…** converts the
     open OMF.
+  * **Open video…** (in the viewer, or drop a video on the window) adds a video to check sync against
+    the picture. A Video window shows the frame for the play position (following play, stop and
+    scrubbing), with the timeline timecode and the video's own timecode side by side. The video is
+    placed by its start timecode (or at the start of the timeline), its audio appears as a last, muted
+    lane with M and S, and an **Offset** in frames moves it against the session without touching any
+    file. **Set session start to video timecode** copies the video's start timecode and rate. Video is
+    read by ffmpeg and ffprobe, which ship inside the app (LGPL builds).
   * **Prepare file…** (in the viewer) saves a copy of the open file with any of: the start
     timecode and rate set in the viewer, clips snapped to the nearest frame (each off-frame clip is
     moved by changing the gap in front of it; clips with no gap in front are left alone), and,
-    for AAF files, video tracks, automation or clip gain removed. The original is never
+    for AAF files (and OMFs, which are converted to AAF as they are saved), video tracks, empty or
+    chosen tracks removed, tracks renamed, **track volume** automation removed, **clip volume** (clip
+    gain) removed, and **fades** removed. Removing fades takes out the fade in and out of every clip
+    next to a gap and shortens that gap by the same length, so each clip stays exactly where it was;
+    crossfades between clips that touch are kept. Fades can be combined with snapping (done as two
+    steps in one save). The original is never
     changed. Every copy is read back and checked against the original (same tracks, clips and
     sources, positions within a frame) before it is kept; if the check fails nothing is saved.
-    For an OMF, convert it to AAF first to use the removal options.
   * **Tools** (menu in the viewer): **Export tracks as WAV…** writes one Broadcast WAV (with its timecode position, so a DAW can place it) per track from the
     start of the timeline with clip gain, fades and automation applied; **Export clips as WAV…**
     writes the untouched source audio of every clip (16, 24 or 32 bit). **Media check…** also reports delivery problems (audio that is not 48 kHz 16/24 bit, nested sequences, clips without handles, text that did not decode cleanly), and the clip report has head and tail handle columns. It lists
@@ -44,6 +55,7 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
   timelines edit.omf                      # writes edit.aaf next to it
   timelines -o ~/AAFs *.omf               # batch into a folder
   timelines --link-media edit.omf         # link the AAF to a 'edit Media' folder instead of embedding the audio
+  timelines --split edit.omf              # stereo becomes mono: extra tracks, one mono file per channel
   timelines --dump edit.omf               # list the tracks and clips without converting
   timelines --export-wav ~/WAV edit.omf   # one WAV per track (add --clips for one per clip, --bits 16|24|32)
   timelines --check edit.omf              # check that the audio is present, readable and long enough
@@ -53,6 +65,11 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
 * **Embedded or linked audio**: AAF export is self-contained by default. Choose **Link media** (viewer) or the
   Converter's link option (CLI: `--link-media[=DIR]`) to write the audio as WAV/AIFF files into a `<name> Media`
   folder next to the AAF and link to it. Keep the folder beside the AAF when moving it.
+* **Split stereo**: for DAWs that cannot read interleaved files. Tick **Split stereo** (viewer or Converter, CLI:
+  `--split`) when converting to AAF: every multichannel track becomes one mono track per channel (named `Track L`,
+  `Track R`, or `1`, `2`, `3` ...), and every interleaved audio file becomes one mono WAV per channel (`name_L`,
+  `name_R`). It works with both embedded and linked audio. A mono track that used one channel of a stereo file
+  keeps playing that channel, now from its own mono file.
 * **`timelines` library crate**: `timelines::convert_file(input, output)` or `convert_file_with` (with `ConvertOptions`) for use from other Rust code.
 
 Timelines started from the OMF to AAF converter and viewer in simurf/omf2aaf (MIT licence).

@@ -134,6 +134,15 @@ pub struct Player {
 
 impl Player {
     pub fn new() -> Player {
+        let mut p = Player::silent();
+        if let Err(e) = p.open() {
+            p.error = Some(e);
+        }
+        p
+    }
+
+    /// A player with no output device: the mix is built but nothing is sent to a sound card.
+    pub fn silent() -> Player {
         let shared = Arc::new(Shared {
             playing: AtomicBool::new(false),
             looping: AtomicBool::new(false),
@@ -145,11 +154,7 @@ impl Player {
             meters: Mutex::new(Vec::new()),
             master: [AtomicU32::new(0), AtomicU32::new(0)],
         });
-        let mut p = Player { shared, rate: 48000.0, error: None, _stream: None };
-        if let Err(e) = p.open() {
-            p.error = Some(e);
-        }
-        p
+        Player { shared, rate: 48000.0, error: None, _stream: None }
     }
 
     fn open(&mut self) -> Result<(), String> {
@@ -304,6 +309,26 @@ fn render(sh: &Shared, rate: f64, out: &mut [[f32; 2]]) {
             *a = a.max(b);
         }
     }
+}
+
+/// Renders `frames` frames of the mix from `start` seconds, for tests.
+#[cfg(test)]
+pub(crate) fn render_offline(mix: Arc<Mix>, mute: Vec<bool>, solo: Vec<bool>, start: f64, frames: usize, rate: f64) -> Vec<[f32; 2]> {
+    let n = mix.tracks.len();
+    let sh = Shared {
+        playing: AtomicBool::new(true),
+        looping: AtomicBool::new(false),
+        pos: AtomicU64::new(start.to_bits()),
+        end: AtomicU64::new(1e9f64.to_bits()),
+        mix: Mutex::new(Some(mix)),
+        mute: Mutex::new(mute),
+        solo: Mutex::new(solo),
+        meters: Mutex::new(vec![0.0; n]),
+        master: [AtomicU32::new(0), AtomicU32::new(0)],
+    };
+    let mut buf = vec![[0f32; 2]; frames];
+    render(&sh, rate, &mut buf);
+    buf
 }
 
 #[cfg(test)]

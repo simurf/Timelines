@@ -21,6 +21,7 @@ pub struct Prep {
     video: bool,
     automation: bool,
     gain: bool,
+    fades: bool,
     empty: bool,
     remove_chosen: bool,
     /// Tracks ticked for removal, in viewer order.
@@ -95,6 +96,7 @@ impl Prep {
             self.video = false;
             self.automation = false;
             self.gain = false;
+            self.fades = false;
             self.empty = false;
             self.remove_chosen = false;
             self.rename = false;
@@ -140,12 +142,17 @@ impl Prep {
                 };
                 option(ui, &mut self.remove_chosen, a.tracks.is_ok(), "Remove chosen tracks", &tr_note("tick the tracks to remove in the timeline"));
                 option(ui, &mut self.rename, a.tracks.is_ok(), "Apply track names", &tr_note("edit the names in the timeline track headers"));
-                option(ui, &mut self.automation, ok(&a.automation), "Remove automation", &aaf_note(&a.automation, "automation curve", "automation curves"));
-                option(ui, &mut self.gain, ok(&a.clip_gain), "Remove clip gain", &aaf_note(&a.clip_gain, "clip gain setting", "clip gain settings"));
+                option(ui, &mut self.automation, ok(&a.automation), "Remove automation", &aaf_note(&a.automation, "track volume curve", "track volume curves"));
+                option(ui, &mut self.gain, ok(&a.clip_gain), "Remove clip gain", &aaf_note(&a.clip_gain, "clip volume setting", "clip volume settings"));
+                let fade_note = match &a.fades {
+                    Ok(n) => format!("{} found; crossfades between touching clips stay", count(*n, "fade", "fades")),
+                    Err(e) => e.clone(),
+                };
+                option(ui, &mut self.fades, ok(&a.fades), "Remove fades", &fade_note);
             });
 
             ui.add_space(10.0);
-            let any = self.set_tc || self.snap || self.video || self.automation || self.gain || self.empty || (self.remove_chosen && self.chosen.iter().any(|&c| c)) || self.rename;
+            let any = self.set_tc || self.snap || self.video || self.automation || self.gain || self.fades || self.empty || (self.remove_chosen && self.chosen.iter().any(|&c| c)) || self.rename;
             ui.horizontal(|ui| {
                 let save = egui::Button::new(RichText::new("Save prepared AAF…").font(theme::semibold(13.0)).color(if any { p.on_accent } else { p.text_faint }))
                     .fill(if any { p.accent } else { p.btn })
@@ -193,6 +200,7 @@ impl Prep {
             remove_video: self.video,
             remove_automation: self.automation,
             remove_clip_gain: self.gain,
+            remove_fades: self.fades,
             remove_empty_tracks: self.empty,
             remove_tracks: if self.remove_chosen { self.chosen.iter().enumerate().filter(|(_, &c)| c).map(|(i, _)| i).collect() } else { Vec::new() },
             track_names: self.rename.then(|| self.names.clone()),

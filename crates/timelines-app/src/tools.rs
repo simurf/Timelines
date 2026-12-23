@@ -30,6 +30,8 @@ pub struct Tools {
     show_compare: bool,
     /// Bits per sample for exported WAV files: 16, 24 or 32 (24 when unset).
     bits: Option<u16>,
+    /// Write stereo as two mono files (left and right) instead of one interleaved file.
+    split: bool,
     dialog: Dialog<Ask>,
 }
 
@@ -113,7 +115,7 @@ impl Tools {
     }
 
     fn export_to(&mut self, s: Session, mode: Mode, dir: PathBuf, ctx: &egui::Context) {
-        let o = ExportOptions { mode, bits: self.bits.unwrap_or(24) };
+        let o = ExportOptions { mode, bits: self.bits.unwrap_or(24), split: self.split };
         self.spawn(ctx, "Exporting WAV files…", move || {
             // A subfolder named after the sequence keeps exports from different files apart.
             let sub = dir.join(timelines::export::safe_name(&s.name));
@@ -161,6 +163,11 @@ impl Tools {
                 ui.selectable_value(&mut b, v, v.to_string());
             }
             self.bits = Some(b);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Stereo as");
+            ui.selectable_value(&mut self.split, false, "Interleaved").on_hover_text("One stereo file per stereo track or clip");
+            ui.selectable_value(&mut self.split, true, "Split mono").on_hover_text("Two mono files, _L and _R, for DAWs that cannot read interleaved files");
         });
         ui.separator();
         if ui.add_enabled(on, egui::Button::new("Media check…")).on_hover_text("Are all audio files present, readable and long enough for their clips?").clicked() {

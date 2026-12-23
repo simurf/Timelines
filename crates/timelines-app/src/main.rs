@@ -13,6 +13,7 @@ mod prep;
 mod tc;
 mod theme;
 mod tools;
+mod video;
 mod viewer;
 #[cfg(target_os = "windows")]
 mod win_single;
@@ -66,6 +67,9 @@ impl App {
         } else if let Some(p) = paths.first().filter(|p| viewer::Viewer::is_viewable(p)) {
             self.viewer.open(p, ctx);
             self.tab = Tab::Viewer;
+        } else if let Some(p) = paths.first().filter(|p| viewer::Viewer::is_video(p)) {
+            self.viewer.open_video(p, ctx);
+            self.tab = Tab::Viewer;
         }
     }
 }
@@ -87,6 +91,8 @@ impl eframe::App for App {
                 self.tab = Tab::Batch;
             } else if let Some(p) = dropped.iter().find(|p| viewer::Viewer::is_viewable(p)) {
                 self.viewer.open(p, &ctx);
+            } else if let Some(p) = dropped.iter().find(|p| viewer::Viewer::is_video(p)) {
+                self.viewer.open_video(p, &ctx);
             }
         }
 
@@ -144,7 +150,7 @@ impl eframe::App for App {
             let pal = theme::pal(&ctx);
             p.rect_filled(r, 0.0, pal.bg.gamma_multiply(0.88));
             dashed_rect(&p, r.shrink(14.0), pal.accent);
-            let msg = if self.tab == Tab::Batch { "Drop OMF files or folders to convert" } else { "Drop an .omf or .aaf file to view it" };
+            let msg = if self.tab == Tab::Batch { "Drop OMF files or folders to convert" } else { "Drop an .omf or .aaf file to view it, or a video to add it" };
             p.text(r.center() - egui::vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, msg, theme::semibold(22.0), pal.text);
             if self.tab != Tab::Batch {
                 p.text(r.center() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Several OMFs at once go to Batch convert", egui::FontId::proportional(13.5), pal.text_dim);

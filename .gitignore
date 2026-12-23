@@ -3,3 +3,4 @@ dist/
 *.omf
 *.aaf
 .DS_Store
+ffmpeg-bin/

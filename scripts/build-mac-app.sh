@@ -15,6 +15,14 @@ for t in "${TARGETS[@]}"; do
   MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --target "$t" -p timelines-app -p timelines
 done
 
+# ffmpeg and ffprobe for each chip, for the video import (built once, in ffmpeg-bin/<chip>).
+FFMPEG_ARCHS=(arm64 x86_64)
+for i in "${!LABELS[@]}"; do
+  if [[ ! -x "ffmpeg-bin/${LABELS[$i]}/ffmpeg" || ! -x "ffmpeg-bin/${LABELS[$i]}/ffprobe" ]]; then
+    scripts/build-ffmpeg-mac.sh "${FFMPEG_ARCHS[$i]}" "ffmpeg-bin/${LABELS[$i]}"
+  fi
+done
+
 # Writes the app's Info.plist into the bundle given as $1.
 write_info_plist() {
   cat > "$1/Contents/Info.plist" <<PLIST
@@ -85,6 +93,9 @@ for i in "${!TARGETS[@]}"; do
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Licences"
   cp "target/$t/release/timelines-app" "$APP/Contents/MacOS/Timelines"
   cp "target/$t/release/timelines" "dist/timelines-$label"
+  # The programs that read video, next to the app's own (Timelines looks there first).
+  cp "ffmpeg-bin/$label/ffmpeg" "ffmpeg-bin/$label/ffprobe" "$APP/Contents/MacOS/"
+  cp "ffmpeg-bin/$label/FFMPEG-COPYING.LGPLv2.1" "$APP/Contents/Resources/Licences/"
   # Licences of the fonts built into the app, and of every font, library and data file in it
   # (the same text as About > Licences; made by tools/make_notices.py).
   cp crates/timelines-app/assets/fonts/*-LICENSE.txt crates/timelines-app/assets/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/Licences/"
@@ -103,11 +114,18 @@ fi
 for label in "${LABELS[@]}"; do
   APP="dist/$label/Timelines.app"; TOOL="dist/timelines-$label"
   if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
+    # The bundled programs are signed first, each on its own, then the app that holds them.
+    for bin in ffmpeg ffprobe; do
+      codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$APP/Contents/MacOS/$bin"
+    done
     codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$TOOL"
     codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$APP"
     codesign --verify --strict --verbose=2 "$APP"
     codesign --verify --strict --verbose=2 "$TOOL"
   else
+    for bin in ffmpeg ffprobe; do
+      codesign --force --sign - "$APP/Contents/MacOS/$bin"
+    done
     codesign --force --deep --sign - "$APP"
     codesign --force --sign - "$TOOL"
   fi

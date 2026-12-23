@@ -28,6 +28,7 @@ pub fn essence_bytes(e: &Essence) -> Result<Vec<u8>, Error> {
             crate::bento::copy_value(omf, value, &mut out)?;
             Ok(out)
         }
+        Essence::Memory { data } => Ok(data.as_ref().clone()),
         Essence::AafStream { file, stream } => crate::aaf_read::AafFile::read_stream(file, stream),
         Essence::External { url } => {
             let p: PathBuf = crate::omf::url_to_path(url).unwrap_or_else(|| PathBuf::from(url));
