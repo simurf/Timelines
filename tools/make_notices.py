@@ -184,14 +184,22 @@ def main():
             font_file(os.path.join(reg_fonts, "emoji-icon-font-mit-license.txt")) + "\n\n" + font_file(os.path.join(reg_fonts, "egui-icons.txt")))
     section("pyaaf2 (the AAF definitions template was generated with it)", font_file(os.path.join(ROOT, "tools/licences/pyaaf2-LICENSE.txt")))
 
+    common = open(os.path.join(ROOT, "scripts/ffmpeg-common.sh"), encoding="utf-8").read()
+    ffmpeg_version = re.search(r"^FFMPEG_VERSION=(\S+)", common, re.M).group(1)
+    zlib_version = re.search(r"^ZLIB_VERSION=(\S+)", common, re.M).group(1)
     ffmpeg_note = (
-        "Timelines shows video with the unmodified ffmpeg and ffprobe programs from FFmpeg (https://ffmpeg.org),\n"
-        "which it starts as separate programs. The Mac app carries FFmpeg 7.1.1 built from its source\n"
-        "(git tag n7.1.1 at https://github.com/FFmpeg/FFmpeg) with only LGPL code. The Windows app carries an\n"
-        "LGPL build of FFmpeg from https://github.com/BtbN/FFmpeg-Builds; its licence and build information\n"
-        "are in this app's Licences folder. FFmpeg is licensed under the GNU Lesser General Public License,\n"
-        "version 2.1 or later, reproduced below. FFmpeg is a trademark of Fabrice Bellard.\n\n")
+        "Timelines reads video with the ffmpeg and ffprobe programs from FFmpeg (https://ffmpeg.org), which\n"
+        "it starts as separate programs. FFmpeg is free software under the GNU Lesser General Public License,\n"
+        "version 2.1 or later, reproduced below. FFmpeg is a trademark of Fabrice Bellard.\n\n"
+        f"The Mac and Windows apps both carry FFmpeg {ffmpeg_version}, built from its unmodified source with only\n"
+        "LGPL code. The complete source and the scripts that build it are in the file whose name ends in\n"
+        "\"ffmpeg-source.zip\", published next to the app in the same release. You may change FFmpeg and use your\n"
+        "own build with Timelines: replace the ffmpeg and ffprobe files next to the Timelines program, or set\n"
+        "TIMELINES_FFMPEG_DIR to the folder that holds yours.\n\n"
+        "FFmpeg is based in part on the work of the Independent JPEG Group.\n\n")
     section("FFmpeg (the programs that read video)", ffmpeg_note + font_file(os.path.join(ROOT, "tools/licences/ffmpeg-LGPL-2.1.txt")))
+    section(f"zlib {zlib_version} (in the Windows ffmpeg and ffprobe)", font_file(os.path.join(ROOT, "tools/licences/zlib-LICENSE.txt")))
+    section("MinGW-w64 runtime (in the Windows ffmpeg and ffprobe)", font_file(os.path.join(ROOT, "tools/licences/mingw-w64-runtime-COPYING.txt")))
 
     for text, labels in sorted(groups.items(), key=lambda kv: kv[1][0]):
         kind = classify(text) or "licence"
