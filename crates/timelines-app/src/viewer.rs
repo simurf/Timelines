@@ -102,6 +102,7 @@ pub struct Viewer {
     view_x: f64,
     scroll_y: f32,
     show_auto: bool,
+    show_handles: bool,
     status: String,
     show_diag: bool,
     prep: crate::prep::Prep,
@@ -149,6 +150,7 @@ impl Viewer {
             view_x: 0.0,
             scroll_y: 0.0,
             show_auto: true,
+            show_handles: false,
             status,
             show_diag: false,
             prep: Default::default(),
@@ -744,6 +746,9 @@ impl Viewer {
                         if toggle_chip(ui, self.show_auto, "Gain lines").on_hover_text("Show clip gain and volume automation").clicked() {
                             self.show_auto = !self.show_auto;
                         }
+                        if toggle_chip(ui, self.show_handles, "Handles").on_hover_text("Show each clip's handles: the spare audio in its file before and after the part that is used").clicked() {
+                            self.show_handles = !self.show_handles;
+                        }
                         if roomy {
                             ui.add_space(14.0);
                             hint(ui, "locate");
@@ -980,6 +985,30 @@ impl Viewer {
             let audible = if any_solo { self.solo[ti] } else { !self.mute[ti] };
             let tc = theme::track_colors(p, ti);
             let lane_bg = if ti % 2 == 0 { p.lane_a } else { p.lane_b };
+            // Handles: the spare source audio before and after each clip, drawn faintly behind
+            // the clips, so they show in the gaps (the hovered clip's are outlined on top below).
+            if self.show_handles {
+                for c in &tr.clips {
+                    for (a, b, head) in handle_spans(&s, c) {
+                        let (xa, xb) = (tx(a), tx(b));
+                        if xb < lanes.left() || xa > lanes.right() {
+                            continue;
+                        }
+                        let r = Rect::from_min_max(Pos2::new(xa, top + 5.0), Pos2::new(xb.max(xa + 1.0), top + LANE_H - 5.0));
+                        let corners = if head { CornerRadius { nw: 6, sw: 6, ..Default::default() } } else { CornerRadius { ne: 6, se: 6, ..Default::default() } };
+                        let hp = lp.with_clip_rect(r.intersect(lanes));
+                        hp.rect_filled(r, corners, tc.fill.gamma_multiply(0.35));
+                        if audible {
+                            const HEAD: f32 = 17.0;
+                            let wave_top = r.top() + HEAD + 2.0;
+                            let band = (r.bottom() - 3.0 - wave_top) / c.sources.len().max(1) as f32;
+                            let cols = (xa.max(lanes.left()).floor() as i32, xb.min(lanes.right()).ceil() as i32);
+                            handle_wave(&hp, c, &peaksv, &pcmv, cols, (lanes_x, view_x, pps), (wave_top, band), tc.wave.gamma_multiply(0.4));
+                        }
+                        hp.rect_stroke(r, corners, Stroke::new(1.0, tc.edge.gamma_multiply(0.45)), StrokeKind::Inside);
+                    }
+                }
+            }
             for c in &tr.clips {
                 let (x0, x1) = (tx(c.start), tx(c.end()));
                 if x1 < lanes.left() || x0 > lanes.right() {
@@ -1198,6 +1227,52 @@ impl Viewer {
                 self.seek(view_x + ((pp.x - lanes_x) as f64 / pps));
             }
         }
+        // The clip under the pointer: outline its handles on top of its neighbours and show
+        // how much spare audio it has.
+        let hovered = lresp.hover_pos().and_then(|hp| {
+            let ti = ((hp.y - lanes.top() + self.scroll_y) / LANE_H).floor();
+            let t = view_x + ((hp.x - lanes_x) as f64 / pps);
+            // Only the file's own tracks: the video's reference lane has no handles.
+            let tr = s.tracks[..orig_tracks].get(usize::try_from(ti as i64).ok()?)?;
+            tr.clips.iter().find(|c| t >= c.start && t < c.end()).map(|c| (ti as usize, c))
+        });
+        if let Some((ti, c)) = hovered {
+            let top = lanes.top() + ti as f32 * LANE_H - self.scroll_y;
+            if self.show_handles {
+                let edge = theme::track_colors(p, ti).edge;
+                for (a, b, _) in handle_spans(&s, c) {
+                    let r = Rect::from_min_max(Pos2::new(tx(a), top + 5.0), Pos2::new(tx(b).max(tx(a) + 1.0), top + LANE_H - 5.0));
+                    let dash = |a: Pos2, b: Pos2| lp.add(egui::Shape::dashed_line(&[a, b], Stroke::new(1.25, edge), 4.0, 3.0));
+                    dash(r.left_top(), r.right_top());
+                    dash(r.left_bottom(), r.right_bottom());
+                    dash(r.left_top(), r.left_bottom());
+                    dash(r.right_top(), r.right_bottom());
+                }
+            }
+            let fps = RATES[self.rate].fps;
+            let amount = |secs: f64| format!("{secs:.3} s ({} frames)", (secs * fps + 1e-6).floor().max(0.0) as i64);
+            let (head, tail) = match timelines::check::handles_of(&s, c) {
+                Some((h, t)) => (amount(h), t.map(amount).unwrap_or_else(|| "unknown (the file does not give the audio's length)".into())),
+                None => ("unknown (offline)".into(), "unknown (offline)".into()),
+            };
+            let file = c.sources.iter().flatten().next().map(|src| s.files[src.file].name.clone());
+            lresp.on_hover_ui_at_pointer(|ui| {
+                ui.label(RichText::new(&c.name).font(theme::semibold(12.0)));
+                egui::Grid::new("clip_handles").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+                    ui.label("Head handle");
+                    ui.label(head);
+                    ui.end_row();
+                    ui.label("Tail handle");
+                    ui.label(tail);
+                    ui.end_row();
+                    if let Some(f) = file {
+                        ui.label("Audio file");
+                        ui.label(f);
+                        ui.end_row();
+                    }
+                });
+            });
+        }
 
         // Playhead.
         let px = tx(self.pos()).round() + 0.5;
@@ -1266,6 +1341,54 @@ impl Viewer {
         }
         if !self.status.is_empty() && self.path.is_some() {
             painter.text(c + Vec2::new(0.0, 136.0), Align2::CENTER_CENTER, &self.status, FontId::proportional(12.5), p.err);
+        }
+    }
+}
+
+/// A clip's handles as timeline spans `(from, to, is_head)`: the head before the clip's start and
+/// the tail after its end. Empty when the clip is offline or has no spare audio; the tail is
+/// left out when the file does not give the audio's length.
+fn handle_spans(s: &Session, c: &session::Clip) -> Vec<(f64, f64, bool)> {
+    let Some((head, tail)) = timelines::check::handles_of(s, c) else { return Vec::new() };
+    let mut v = Vec::new();
+    if head > 1e-6 {
+        v.push((c.start - head, c.start, true));
+    }
+    if let Some(tail) = tail.filter(|t| *t > 1e-6) {
+        v.push((c.end(), c.end() + tail, false));
+    }
+    v
+}
+
+/// The waveform of a clip's source audio outside the clip (its handles), between screen columns
+/// `xa..xb`, without clip gain or fades. Columns before the start of the file are skipped.
+#[allow(clippy::too_many_arguments)]
+fn handle_wave(cp: &egui::Painter, c: &session::Clip, peaks: &[Option<Arc<Peaks>>], pcm: &[Option<Arc<Pcm>>], (xa, xb): (i32, i32), (lanes_x, view_x, pps): (f32, f64, f64), (wave_top, band): (f32, f32), color: Color32) {
+    for (ch, src) in c.sources.iter().enumerate() {
+        let Some(src) = src else { continue };
+        let (Some(Some(pk)), Some(Some(pcm))) = (peaks.get(src.file), pcm.get(src.file)) else { continue };
+        let pch = (src.channel as usize).min(pk.fine.len().saturating_sub(1));
+        let mid = wave_top + band * (ch as f32 + 0.5);
+        let half = band * 0.47;
+        let (table, bin) = if pcm.rate / pps > (COARSE * 4) as f64 { (&pk.coarse[pch], COARSE) } else { (&pk.fine[pch], FINE) };
+        for px in xa..xb {
+            let ta = view_x + (px as f32 - lanes_x) as f64 / pps;
+            let tb = ta + 1.0 / pps;
+            let (fa, fb) = (c.offset + ta - c.start, c.offset + tb - c.start);
+            if fb <= 0.0 {
+                continue;
+            }
+            let sa = (fa.max(0.0) * pcm.rate) as usize / bin;
+            let sb = ((fb * pcm.rate) as usize / bin).max(sa + 1);
+            if sa >= table.len() {
+                continue;
+            }
+            let (mut lo, mut hi) = (0f32, 0f32);
+            for v in &table[sa..sb.min(table.len())] {
+                lo = lo.min(v[0]);
+                hi = hi.max(v[1]);
+            }
+            cp.rect_filled(Rect::from_min_max(Pos2::new(px as f32, mid - hi.min(1.0) * half), Pos2::new(px as f32 + 1.0, (mid - lo.max(-1.0) * half).max(mid - hi.min(1.0) * half + 1.0))), 0.0, color);
         }
     }
 }

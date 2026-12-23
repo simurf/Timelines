@@ -5,7 +5,9 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
 
 * **Timelines** (Timelines.app on the Mac, Timelines.exe on Windows) has two tabs:
   * **Viewer and player** opens an OMF or AAF (Open file… or drop it on the window) and shows each
-    track as a lane of clips with waveforms, fades and clip gain lines. It plays the audio with
+    track as a lane of clips with waveforms, fades and clip gain lines. **Handles** shows each clip's
+    handles (the spare audio in its file before and after the part that is used) faintly around the
+    clip, and hovering a clip shows its head and tail handle lengths. It plays the audio with
     go to start, stop, play/pause, go to end and loop, mute and solo per track, and level meters.
     The timecode display follows the playhead; the start timecode and frame rate (23.976 to 60,
     drop frame included) can be changed, or reset to the file's own timecode. Zoom with the
