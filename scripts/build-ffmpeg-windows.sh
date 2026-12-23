@@ -43,8 +43,7 @@ cd "$WORK/FFmpeg-n$FFMPEG_VERSION"
   --enable-cross-compile --target-os=mingw32 --arch="$ARCH" --cross-prefix="$CROSS" --cc="${CROSS}clang" \
   --disable-pthreads --enable-w32threads \
   --extra-cflags="-I$WORK/deps/include" --extra-ldflags="-static -L$WORK/deps/lib"
-grep -q '^#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h \
-  || { echo "This ffmpeg is not under the LGPL 2.1 or later: the notices would be wrong"; exit 1; }
+check_ffmpeg_config
 make -j"$(nproc)" ffmpeg.exe ffprobe.exe
 "${CROSS}strip" ffmpeg.exe ffprobe.exe
 cp ffmpeg.exe ffprobe.exe "$OUT/"

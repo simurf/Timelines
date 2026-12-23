@@ -35,8 +35,7 @@ fi
 if [[ "$ARCH" == x86_64 ]] && ! command -v nasm >/dev/null; then brew install nasm; fi
 
 ./configure "${FLAGS[@]}"
-grep -q '^#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h \
-  || { echo "This ffmpeg is not under the LGPL 2.1 or later: the notices would be wrong"; exit 1; }
+check_ffmpeg_config
 make -j"$(sysctl -n hw.ncpu)" ffmpeg ffprobe
 strip -x ffmpeg ffprobe
 cp ffmpeg ffprobe "$OUT/"

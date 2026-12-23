@@ -22,7 +22,7 @@ FFMPEG_FLAGS=(
   --enable-zlib
   --disable-avdevice --disable-indevs --disable-outdevs
   --disable-encoders --enable-encoder=rawvideo,pcm_f32le,pcm_s16le
-  --disable-muxers --enable-muxer=rawvideo,f32le,s16le,null
+  --disable-muxers --enable-muxer=rawvideo,pcm_f32le,pcm_s16le,null
   --disable-protocols --enable-protocol=file,pipe
   --enable-static --disable-shared
 )
@@ -37,4 +37,15 @@ fetch() {
     echo "$1 is not the expected file (sha256 ${got%% *}, expected $2)" >&2
     exit 1
   fi
+}
+
+# Run in the FFmpeg folder after configure, which ignores names it doesn't know. Stops if the licence is
+# not the one in the notices, or if a part that Timelines needs was left out.
+check_ffmpeg_config() {
+  grep -q '^#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h \
+    || { echo "This ffmpeg is not under the LGPL 2.1 or later: the notices would be wrong" >&2; exit 1; }
+  local part
+  for part in RAWVIDEO_ENCODER PCM_F32LE_ENCODER RAWVIDEO_MUXER PCM_F32LE_MUXER FILE_PROTOCOL PIPE_PROTOCOL; do
+    grep -q "^#define CONFIG_$part 1" config_components.h || { echo "ffmpeg was configured without $part" >&2; exit 1; }
+  done
 }
