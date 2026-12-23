@@ -17,6 +17,8 @@ pub mod session;
 pub mod audio;
 pub mod check;
 pub mod export;
+pub mod split;
+pub mod video;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -63,6 +65,10 @@ pub struct Report {
     /// Audio files written next to the AAF and linked from it (see [`Media::Link`]).
     pub linked_files: usize,
     pub media_folder: Option<PathBuf>,
+    /// Tracks added when splitting multichannel tracks into mono ones.
+    pub tracks_split: usize,
+    /// Interleaved files replaced by mono files.
+    pub files_split: usize,
     pub warnings: Vec<String>,
 }
 
@@ -98,6 +104,9 @@ pub enum Media {
 #[derive(Debug, Clone, Default)]
 pub struct ConvertOptions {
     pub media: Media,
+    /// Split interleaved (stereo / multichannel) audio into mono files, with an extra track for
+    /// each extra channel, for DAWs that cannot read interleaved files.
+    pub split_interleaved: bool,
 }
 
 /// The folder used for linked audio when none is chosen: "<name> Media" next to the AAF.
@@ -115,7 +124,7 @@ fn link_media(project: &mut model::Project, folder: &Path, warnings: &mut Vec<St
     let mut n = 0;
     for m in &mut project.mobs {
         let model::MobKind::File { essence, locator, .. } = &mut m.kind else { continue };
-        if !matches!(essence, model::Essence::Embedded { .. }) {
+        if !matches!(essence, model::Essence::Embedded { .. } | model::Essence::Memory { .. }) {
             continue;
         }
         let bytes = audio::essence_bytes(essence)?;
@@ -155,12 +164,16 @@ pub fn convert_file_with(input: &Path, output: &Path, opts: &ConvertOptions) -> 
     let mut extra = Vec::new();
     let mut linked = 0;
     let mut media_folder = None;
+    let mut stats = split::SplitStats::default();
+    if opts.split_interleaved {
+        stats = split::split_interleaved(&mut project)?;
+    }
     if let Media::Link { folder } = &opts.media {
         linked = link_media(&mut project, folder, &mut extra)?;
         media_folder = Some(folder.clone());
     }
     aaf::write(&project, output)?;
-    let mut r = Report { output: output.to_path_buf(), sequence: project.name.clone(), linked_files: linked, media_folder, ..Default::default() };
+    let mut r = Report { output: output.to_path_buf(), sequence: project.name.clone(), linked_files: linked, media_folder, tracks_split: stats.tracks_added, files_split: stats.files_split, ..Default::default() };
     for m in &project.mobs {
         match &m.kind {
             model::MobKind::Composition => {
@@ -172,7 +185,7 @@ pub fn convert_file_with(input: &Path, output: &Path, opts: &ConvertOptions) -> 
                 }
             }
             model::MobKind::File { essence, .. } => match essence {
-                model::Essence::Embedded { .. } | model::Essence::AafStream { .. } => r.embedded_files += 1,
+                model::Essence::Embedded { .. } | model::Essence::Memory { .. } | model::Essence::AafStream { .. } => r.embedded_files += 1,
                 model::Essence::External { .. } => r.external_files += 1,
                 model::Essence::Missing => r.missing_files += 1,
             },
@@ -272,6 +285,7 @@ pub fn describe(p: &model::Project) -> String {
             MobKind::File { descriptor: d, essence, .. } => {
                 let e = match essence {
                     Essence::Embedded { value, .. } => format!("embedded {} bytes", value.len()),
+                    Essence::Memory { data } => format!("embedded {} bytes", data.len()),
                     Essence::AafStream { stream, .. } => format!("embedded in {stream}"),
                     Essence::External { url } => format!("external {url}"),
                     Essence::Missing => "MISSING".into(),

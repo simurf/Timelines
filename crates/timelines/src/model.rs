@@ -144,6 +144,9 @@ pub enum Essence {
     External { url: String },
     /// Audio stored inside an AAF file, in the named structured storage stream.
     AafStream { file: PathBuf, stream: String },
+    /// Audio held in memory (a file made by splitting an interleaved one); it is written into the
+    /// AAF, or into the media folder when linking.
+    Memory { data: std::sync::Arc<Vec<u8>> },
     /// Media we could not find; the AAF will reference it by name only.
     Missing,
 }
@@ -173,10 +176,23 @@ pub struct Mob {
     pub name: Option<String>,
     pub kind: MobKind,
     pub slots: Vec<Slot>,
+    /// User comments and attributes of the source (name, text); written as AAF UserComments.
+    pub comments: Vec<(String, String)>,
+}
+
+/// The application that made the source file (the OMF/AAF identification record).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Origin {
+    pub company: String,
+    pub product: String,
+    pub version: String,
+    pub platform: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Project {
+    /// Who made the source file; kept as an earlier entry of the AAF identification list.
+    pub origin: Option<Origin>,
     pub name: String,
     pub mobs: Vec<Mob>,
     pub warnings: Vec<String>,

@@ -165,6 +165,73 @@ impl OmfFile {
         })
     }
 
+    /// Free text attached to a mob: its string properties other than the name, and the name/value
+    /// pairs of attribute objects it points at (OMF "attributes" and "comments").
+    pub fn comments(&self, o: &Obj) -> Vec<(String, String)> {
+        let short = |k: &str| k.rsplit(':').next().unwrap_or(k).to_string();
+        let mut out = Vec::new();
+        let mut keys: Vec<&String> = o.props.keys().collect();
+        keys.sort();
+        for k in keys {
+            let (t, _) = &o.props[k];
+            if k == "OMFI:MOBJ:Name" {
+                continue;
+            }
+            match t.as_str() {
+                "omfi:String" => {
+                    if let Some(v) = self.string(o, k).filter(|v| !v.is_empty()) {
+                        out.push((short(k), v));
+                    }
+                }
+                "omfi:ObjRef" | "omfi:ObjRefArray" if !k.ends_with(":Slots") && !k.ends_with(":MediaDescription") => {
+                    let ids = if t == "omfi:ObjRef" { self.objref(o, k).into_iter().collect() } else { self.objref_array(o, k) };
+                    for id in ids {
+                        if let Some(a) = self.obj(id).filter(|a| is_attribute_class(&a.class)) {
+                            self.attribute(a, 0, &mut out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn attribute(&self, a: &Obj, depth: usize, out: &mut Vec<(String, String)>) {
+        if depth > 3 {
+            return;
+        }
+        let mut name = None;
+        let mut texts = Vec::new();
+        let mut keys: Vec<&String> = a.props.keys().collect();
+        keys.sort();
+        for k in keys {
+            let (t, _) = &a.props[k];
+            match t.as_str() {
+                "omfi:String" => {
+                    let v = self.string(a, k).unwrap_or_default();
+                    if k.ends_with(":Name") || k.ends_with(":Tag") {
+                        name = Some(v);
+                    } else if !v.is_empty() {
+                        texts.push((k.rsplit(':').next().unwrap_or(k).to_string(), v));
+                    }
+                }
+                "omfi:ObjRef" | "omfi:ObjRefArray" => {
+                    let ids = if t == "omfi:ObjRef" { self.objref(a, k).into_iter().collect() } else { self.objref_array(a, k) };
+                    for id in ids {
+                        if let Some(c) = self.obj(id).filter(|c| is_attribute_class(&c.class)) {
+                            self.attribute(c, depth + 1, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (k, v) in texts {
+            out.push((name.clone().filter(|n| !n.is_empty()).unwrap_or(k), v));
+        }
+    }
+
     pub fn rational(&self, o: &Obj, name: &str) -> Option<Rational> {
         let b = self.bytes(o, name)?;
         self.rational_bytes(b)
@@ -226,6 +293,10 @@ impl OmfFile {
     fn length(&self, o: &Obj) -> i64 {
         self.int(o, "OMFI:CPNT:Length").unwrap_or(0)
     }
+}
+
+fn is_attribute_class(c: &str) -> bool {
+    matches!(c, "ATTR" | "ATTB" | "TAGD" | "ATTRIBUTE")
 }
 
 fn mac_roman(c: u8) -> char {
@@ -740,7 +811,7 @@ impl OmfFile {
                     segment,
                 });
             }
-            mobs.push(Mob { id: uid.to_mob_id(), name, kind, slots });
+            mobs.push(Mob { id: uid.to_mob_id(), name, kind, slots, comments: self.comments(o) });
         }
 
         // Drop references to mobs we did not keep (tape/import mobs) so the AAF stays valid.
@@ -762,7 +833,13 @@ impl OmfFile {
             .unwrap_or_else(|| {
                 self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
             });
-        Ok(Project { name, mobs, warnings: ex.warnings })
+        let origin = self.objref_array(head, "OMFI:HEAD:IdentificationList").into_iter().next().and_then(|i| self.obj(i)).map(|i| Origin {
+            company: self.string(i, "OMFI:IDNT:CompanyName").unwrap_or_default(),
+            product: self.string(i, "OMFI:IDNT:ProductName").unwrap_or_default(),
+            version: self.string(i, "OMFI:IDNT:ProductVersionString").unwrap_or_default(),
+            platform: self.string(i, "OMFI:IDNT:Platform").unwrap_or_default(),
+        });
+        Ok(Project { origin, name, mobs, warnings: ex.warnings })
     }
 
     fn file_source(

@@ -16,8 +16,10 @@ jobs:
         include:
           - target: x86_64-pc-windows-msvc
             label: x64
+            ffmpeg: win64
           - target: aarch64-pc-windows-msvc
             label: arm64
+            ffmpeg: winarm64
     runs-on: windows-latest
     defaults:
       run:
@@ -28,6 +30,10 @@ jobs:
         run: |
           rustup target add ${{ matrix.target }}
           cargo build --release --target ${{ matrix.target }} -p timelines-app -p timelines
+      - name: Fetch ffmpeg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-ffmpeg-windows.sh ${{ matrix.ffmpeg }} ffmpeg-bin
       - name: Package
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -40,6 +46,9 @@ jobs:
           cp "$BIN/timelines-app.exe" dist/Timelines/Timelines.exe
           cp "$BIN/timelines.exe" dist/Timelines/timelines-cli.exe
           cp crates/timelines-app/assets/fonts/*-LICENSE.txt crates/timelines-app/assets/THIRD-PARTY-NOTICES.txt dist/Timelines/Licences/
+          # The programs that read video, next to Timelines.exe.
+          cp ffmpeg-bin/ffmpeg.exe ffmpeg-bin/ffprobe.exe dist/Timelines/
+          cp ffmpeg-bin/FFMPEG-* dist/Timelines/Licences/ 2>/dev/null || true
           ZIP="Timelines-${VERSION}-windows-${{ matrix.label }}.zip"
           (cd dist && 7z a -tzip "$ZIP" Timelines > /dev/null)
           echo "Built: dist/$ZIP"

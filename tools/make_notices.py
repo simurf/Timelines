@@ -184,6 +184,15 @@ def main():
             font_file(os.path.join(reg_fonts, "emoji-icon-font-mit-license.txt")) + "\n\n" + font_file(os.path.join(reg_fonts, "egui-icons.txt")))
     section("pyaaf2 (the AAF definitions template was generated with it)", font_file(os.path.join(ROOT, "tools/licences/pyaaf2-LICENSE.txt")))
 
+    ffmpeg_note = (
+        "Timelines shows video with the unmodified ffmpeg and ffprobe programs from FFmpeg (https://ffmpeg.org),\n"
+        "which it starts as separate programs. The Mac app carries FFmpeg 7.1.1 built from its source\n"
+        "(git tag n7.1.1 at https://github.com/FFmpeg/FFmpeg) with only LGPL code. The Windows app carries an\n"
+        "LGPL build of FFmpeg from https://github.com/BtbN/FFmpeg-Builds; its licence and build information\n"
+        "are in this app's Licences folder. FFmpeg is licensed under the GNU Lesser General Public License,\n"
+        "version 2.1 or later, reproduced below. FFmpeg is a trademark of Fabrice Bellard.\n\n")
+    section("FFmpeg (the programs that read video)", ffmpeg_note + font_file(os.path.join(ROOT, "tools/licences/ffmpeg-LGPL-2.1.txt")))
+
     for text, labels in sorted(groups.items(), key=lambda kv: kv[1][0]):
         kind = classify(text) or "licence"
         section(f"{', '.join(labels)} ({kind})", text)

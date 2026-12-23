@@ -22,11 +22,15 @@ pub struct ExportOptions {
     pub mode: Mode,
     /// 16, 24 or 32 (integer PCM).
     pub bits: u16,
+    /// Write each channel of a stereo or multichannel track or clip as its own mono file
+    /// (`name_L.wav` and `name_R.wav`; `name_1`, `name_2`... for more than two channels),
+    /// for DAWs that cannot read interleaved files. Mono stays one file with no suffix.
+    pub split: bool,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { mode: Mode::Tracks, bits: 24 }
+        ExportOptions { mode: Mode::Tracks, bits: 24, split: false }
     }
 }
 
@@ -118,6 +122,30 @@ fn unique(dir: &Path, name: &str, used: &mut HashMap<String, usize>) -> PathBuf 
     *n += 1;
     let stem = if *n == 1 { base } else { format!("{base} ({n})") };
     dir.join(format!("{stem}.wav"))
+}
+
+/// Writes `chans` as one interleaved WAV named `name`, or (`split`) as one mono WAV per channel.
+/// Every file carries the same time reference. Returns the paths written.
+fn write_wavs(dir: &Path, name: &str, chans: &[Vec<f32>], rate: f64, o: &ExportOptions, tref: u64, desc: &str, used: &mut HashMap<String, usize>) -> Result<Vec<PathBuf>, Error> {
+    let mut out = Vec::new();
+    let rate = rate.round() as u32;
+    if o.split && chans.len() > 1 {
+        for (i, ch) in chans.iter().enumerate() {
+            let suffix = match (chans.len(), i) {
+                (2, 0) => "L".to_string(),
+                (2, _) => "R".to_string(),
+                _ => (i + 1).to_string(),
+            };
+            let path = unique(dir, &format!("{name}_{suffix}"), used);
+            std::fs::write(&path, add_bext(encode_wav(std::slice::from_ref(ch), rate, o.bits), tref, desc))?;
+            out.push(path);
+        }
+    } else {
+        let path = unique(dir, name, used);
+        std::fs::write(&path, add_bext(encode_wav(chans, rate, o.bits), tref, desc))?;
+        out.push(path);
+    }
+    Ok(out)
 }
 
 /// Decoded audio of the session's media files, loaded on first use.
@@ -228,11 +256,8 @@ pub fn export(s: &Session, dir: &Path, o: &ExportOptions) -> Result<ExportReport
                         any = true;
                     }
                     let name = format!("{:02} {}", i + 1, if c.name.is_empty() { "clip" } else { &c.name });
-                    let path = unique(&sub, &name, &mut used);
-                    let wav = encode_wav(&chans, rate.round() as u32, o.bits);
                     let tref = ((tc_start_seconds(s) + c.start) * rate).round().max(0.0) as u64;
-                    std::fs::write(&path, add_bext(wav, tref, &format!("{} / {}", t.name, c.name)))?;
-                    rep.files.push(path);
+                    rep.files.extend(write_wavs(&sub, &name, &chans, rate, o, tref, &format!("{} / {}", t.name, c.name), &mut used)?);
                 }
             }
         }
@@ -252,10 +277,8 @@ pub fn export(s: &Session, dir: &Path, o: &ExportOptions) -> Result<ExportReport
                     .unwrap_or(48000.0);
                 let mut load = |f: usize| cache.get(f).cloned();
                 let chans = render_track(t, s.duration, &mut load, rate);
-                let path = unique(dir, &t.name, &mut used);
                 let tref = (tc_start_seconds(s) * rate).round().max(0.0) as u64;
-                std::fs::write(&path, add_bext(encode_wav(&chans, rate.round() as u32, o.bits), tref, &t.name))?;
-                rep.files.push(path);
+                rep.files.extend(write_wavs(dir, &t.name, &chans, rate, o, tref, &t.name, &mut used)?);
             }
         }
     }
@@ -290,6 +313,35 @@ mod tests {
         assert_eq!(&w[44..48], b"Kick");
         assert_eq!(u32::from_le_bytes([w[4], w[5], w[6], w[7]]) as usize, w.len() - 8);
         assert_eq!(&w[36 + 8 + 602..36 + 8 + 602 + 4], b"data");
+    }
+
+    #[test]
+    fn split_writes_one_mono_file_per_channel() {
+        let dir = std::env::temp_dir().join(format!("tl-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = vec![vec![0.5f32; 100], vec![-0.5f32; 100]];
+        let mut used = HashMap::new();
+        let o = ExportOptions { mode: Mode::Tracks, bits: 24, split: true };
+        let f = write_wavs(&dir, "Music", &st, 48000.0, &o, 1000, "t", &mut used).unwrap();
+        let names: Vec<String> = f.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, ["Music_L.wav", "Music_R.wav"]);
+        for p in &f {
+            let b = std::fs::read(p).unwrap();
+            assert_eq!(u16::from_le_bytes([b[22], b[23]]), 1, "mono");
+        }
+        // The same time reference in both.
+        let tr = |p: &PathBuf| { let b = std::fs::read(p).unwrap(); let k = b.windows(4).position(|w| w == b"bext").unwrap(); u64::from_le_bytes(b[k + 8 + 338..k + 8 + 346].try_into().unwrap()) };
+        assert_eq!((tr(&f[0]), tr(&f[1])), (1000, 1000));
+        // Interleaved is one stereo file; mono and 3 channels behave.
+        let o2 = ExportOptions { split: false, ..o.clone() };
+        let f2 = write_wavs(&dir, "Pair", &st, 48000.0, &o2, 0, "t", &mut used).unwrap();
+        assert_eq!(f2.len(), 1);
+        assert_eq!(u16::from_le_bytes([std::fs::read(&f2[0]).unwrap()[22], 0]), 2);
+        let mono = write_wavs(&dir, "Solo", &st[..1], 48000.0, &o, 0, "t", &mut used).unwrap();
+        assert_eq!(mono[0].file_name().unwrap(), "Solo.wav");
+        let three = write_wavs(&dir, "Surround", &[st[0].clone(), st[1].clone(), st[0].clone()], 48000.0, &o, 0, "t", &mut used).unwrap();
+        assert_eq!(three[2].file_name().unwrap(), "Surround_3.wav");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

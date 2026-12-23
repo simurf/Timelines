@@ -33,6 +33,7 @@ pub struct Converter {
     folder: Option<PathBuf>,
     replace: bool,
     link: bool,
+    split: bool,
     dialog: Dialog<Ask>,
 }
 
@@ -83,6 +84,7 @@ impl Converter {
             dialog: Dialog::default(),
             replace: false,
             link: false,
+            split: false,
         }
     }
 
@@ -111,6 +113,7 @@ impl Converter {
         let folder = if self.dest == Dest::Folder { self.folder.clone() } else { None };
         let replace = self.replace;
         let link = self.link;
+        let split = self.split;
         let ctx = ctx.clone();
         *busy.lock().unwrap() = true;
         std::thread::spawn(move || {
@@ -133,7 +136,7 @@ impl Converter {
                 } else {
                     timelines::Media::Embed
                 };
-                let status = match timelines::convert_file_with(&input, &out, &timelines::ConvertOptions { media }) {
+                let status = match timelines::convert_file_with(&input, &out, &timelines::ConvertOptions { media, split_interleaved: split }) {
                     Ok(r) => Status::Done(r),
                     Err(e) => Status::Failed(e.to_string()),
                 };
@@ -198,6 +201,7 @@ impl Converter {
                         });
                         ui.checkbox(&mut self.replace, RichText::new("Replace existing AAF files (otherwise a number is added to the name)").color(p.text_dim));
                         ui.checkbox(&mut self.link, RichText::new("Link to external media: write the audio to a '<name> Media' folder next to each AAF instead of embedding it").color(p.text_dim));
+                        ui.checkbox(&mut self.split, RichText::new("Split stereo: write interleaved audio as mono files and add an extra track for each extra channel").color(p.text_dim));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let folder_ok = self.dest == Dest::BesideOriginal || self.folder.is_some();

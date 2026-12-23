@@ -34,6 +34,9 @@ pub struct Options {
     pub remove_video: bool,
     pub remove_automation: bool,
     pub remove_clip_gain: bool,
+    /// Remove the fade in and out of clips that sit next to a gap. Crossfades between clips that
+    /// touch are kept.
+    pub remove_fades: bool,
     /// Remove audio tracks with no clips.
     pub remove_empty_tracks: bool,
     /// Audio tracks to remove, counted from 0 in the order the viewer shows them.
@@ -51,6 +54,7 @@ pub struct Availability {
     pub video: Result<usize, String>,
     pub automation: Result<usize, String>,
     pub clip_gain: Result<usize, String>,
+    pub fades: Result<usize, String>,
     pub empty_tracks: Result<usize, String>,
     /// Removing chosen tracks and renaming tracks.
     pub tracks: Result<(), String>,
@@ -236,6 +240,96 @@ impl Tree for AafTree<'_> {
     }
 }
 
+#[derive(Default)]
+struct FadeStats {
+    /// Fade settings on source clips, and transitions to a gap: both removable.
+    clip_fades: usize,
+    transitions: usize,
+    /// Transitions between clips that touch.
+    crossfades: usize,
+    skipped: usize,
+}
+
+/// Finds the fades below `id` and, when `apply`, removes them: the fade settings of source clips
+/// are dropped, and a transition next to a filler is taken out of its sequence while the filler is
+/// shortened by the same length, so every clip keeps its place. (A transition overlaps its
+/// neighbours, so the filler beside it counts the fade as well as the gap.) Fillers that end up
+/// empty are removed too.
+fn plan_fades(t: &mut AafTree, id: &str, depth: usize, apply: bool, st: &mut FadeStats, writes: &mut Vec<(String, Vec<u8>)>) -> Result<(), Error> {
+    if depth > 24 {
+        return Ok(());
+    }
+    let Some(n) = t.get(id) else { return Ok(()) };
+    let key = id.to_string();
+    match t.kind(&key) {
+        Kind::Seq => {
+            let Some((ix_path, ix, first, stride, comps)) = t.f.collection_entries(&n, 0x1001) else { return Ok(()) };
+            for c in comps.iter().flatten() {
+                plan_fades(t, &c.path, depth + 1, apply, st, writes)?;
+            }
+            let paths: Vec<Option<String>> = comps.iter().map(|c| c.as_ref().map(|c| c.path.clone())).collect();
+            let kinds: Vec<Kind> = paths.iter().map(|p| p.as_ref().map(|p| t.kind(p)).unwrap_or(Kind::Clip)).collect();
+            let mut new_len: HashMap<usize, i64> = HashMap::new();
+            let mut drop: HashSet<String> = HashSet::new();
+            for i in 0..paths.len() {
+                if kinds[i] != Kind::Trans {
+                    continue;
+                }
+                let (prev_f, next_f) = (i > 0 && kinds[i - 1] == Kind::Filler, i + 1 < paths.len() && kinds[i + 1] == Kind::Filler);
+                if !prev_f && !next_f {
+                    st.crossfades += 1;
+                    continue;
+                }
+                let fi = if prev_f { i - 1 } else { i + 1 };
+                let (Some(tp), Some(fp)) = (paths[i].clone(), paths[fi].clone()) else { continue };
+                let l = t.len(&tp);
+                let cur = new_len.get(&fi).copied().unwrap_or_else(|| t.len(&fp));
+                if cur - l < 0 {
+                    st.skipped += 1;
+                    continue;
+                }
+                new_len.insert(fi, cur - l);
+                drop.insert(tp);
+                st.transitions += 1;
+            }
+            if apply && !drop.is_empty() {
+                for (fi, l) in new_len {
+                    let fp = paths[fi].clone().unwrap();
+                    if l == 0 {
+                        drop.insert(fp);
+                    } else {
+                        t.set_len(&fp, l)?;
+                    }
+                }
+                let (new_ix, _) = filter_index(&ix, first, stride, &comps, |nd| drop.contains(&nd.path));
+                writes.push((ix_path, new_ix));
+            }
+        }
+        Kind::Op => {
+            let kids: Vec<Node> = t.f.collection(&n, 0x0b02);
+            for c in kids {
+                plan_fades(t, &c.path, depth + 1, apply, st, writes)?;
+            }
+        }
+        _ => {
+            let has = |pid: u16| n.i64(pid).map(|l| l > 0).unwrap_or(false);
+            let k = has(0x1202) as usize + has(0x1204) as usize;
+            if k > 0 {
+                st.clip_fades += k;
+                if apply {
+                    let mut m = n.clone();
+                    for pid in [0x1202u16, 0x1203, 0x1204, 0x1205] {
+                        m.props.remove(&pid);
+                    }
+                    t.nodes.insert(key.clone(), m);
+                    t.changed.insert(key);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Stream rewrites for an AAF: path -> new contents.
 struct AafPlan {
     writes: Vec<(String, Vec<u8>)>,
@@ -243,6 +337,9 @@ struct AafPlan {
     video: usize,
     automation: usize,
     clip_gain: usize,
+    /// Fades that can be removed, and crossfades that are kept.
+    fades: usize,
+    crossfades: usize,
     empty: usize,
     has_tc: bool,
 }
@@ -289,7 +386,7 @@ fn filter_index(ix: &[u8], first: usize, stride: usize, nodes: &[Option<Node>], 
 /// `empty` says, for each audio track in viewer order, whether it has no clips.
 fn plan_aaf(f: &mut AafFile, comp: MobId, o: &Options, empty: &[bool]) -> Result<AafPlan, Error> {
     let (mob, comps) = find_comp_node(f, comp)?;
-    let mut plan = AafPlan { writes: Vec::new(), notes: Vec::new(), video: 0, automation: 0, clip_gain: 0, empty: 0, has_tc: false };
+    let mut plan = AafPlan { writes: Vec::new(), notes: Vec::new(), video: 0, automation: 0, clip_gain: 0, fades: 0, crossfades: 0, empty: 0, has_tc: false };
     let Some((slots_ix_path, slots_ix, first, stride, slots)) = f.collection_entries(&mob, 0x4403) else {
         return Err(Error::Corrupt("the sequence has no tracks".into()));
     };
@@ -486,6 +583,37 @@ fn plan_aaf(f: &mut AafFile, comp: MobId, o: &Options, empty: &[bool]) -> Result
     }
     if o.remove_clip_gain {
         plan.notes.push(format!("{rm_gain} clip gain setting{} removed", if rm_gain == 1 { "" } else { "s" }));
+    }
+
+    // Fades: the fade settings of source clips, and the transitions between a clip and a gap.
+    {
+        if o.remove_fades && o.snap_fps.is_some() {
+            return Err(Error::Unsupported("remove fades and snap to frames are done one after the other".into()));
+        }
+        let roots: Vec<String> = segs.iter().filter(|(_, seg)| f.kind_of(seg) == MediaKind::Sound).map(|(_, seg)| seg.path.clone()).collect();
+        let mut t = AafTree { f, nodes: HashMap::new(), changed: HashSet::new() };
+        let mut st = FadeStats::default();
+        let mut writes = Vec::new();
+        for r in &roots {
+            plan_fades(&mut t, r, 0, o.remove_fades, &mut st, &mut writes)?;
+        }
+        plan.fades = st.clip_fades + st.transitions;
+        plan.crossfades = st.crossfades;
+        if o.remove_fades {
+            for p in &t.changed {
+                plan.writes.push((format!("{p}/properties"), t.nodes[p].encode()));
+            }
+            plan.writes.extend(writes);
+            // The count shown to the person is worked out from the sessions, once the copy exists.
+            let mut note = String::from("fades:");
+            if st.crossfades > 0 {
+                note += &format!(", {} crossfade{} between touching clips kept", st.crossfades, if st.crossfades == 1 { "" } else { "s" });
+            }
+            if st.skipped > 0 {
+                note += &format!(", {} left alone (the gap was too short)", st.skipped);
+            }
+            plan.notes.push(note);
+        }
     }
 
     // Frame snapping.
@@ -692,8 +820,8 @@ fn plan_omf(f: &OmfFile, comp: MobId, o: &Options, empty: &[bool]) -> Result<Omf
             put(&mut plan, "OMFI:TCCP:Drop", tc.drop as i64, cur_drop != tc.drop)?;
         }
     }
-    if o.remove_video || o.remove_automation || o.remove_clip_gain {
-        return Err(Error::Unsupported("removing video, automation or clip gain works on AAF files only".into()));
+    if o.remove_video || o.remove_automation || o.remove_clip_gain || o.remove_fades {
+        return Err(Error::Unsupported("removing video, automation, clip gain or fades works on AAF files only".into()));
     }
 
     // Audio tracks in viewer order: the slots whose segment is sound.
@@ -874,6 +1002,7 @@ pub fn availability(path: &Path, comp: MobId) -> Availability {
                 video: if p.video > 0 { Ok(p.video) } else { Err("no video track in this file".into()) },
                 automation: if p.automation > 0 { Ok(p.automation) } else { Err("no automation in this file".into()) },
                 clip_gain: if p.clip_gain > 0 { Ok(p.clip_gain) } else { Err("no clip gain in this file".into()) },
+                fades: if p.fades > 0 { Ok(session_fades(path, comp).max(1)) } else if p.crossfades > 0 { Err("only crossfades between touching clips, which are kept".into()) } else { Err("no fades in this file".into()) },
                 empty_tracks: if p.empty > 0 { Ok(p.empty) } else { Err("no empty tracks in this sequence".into()) },
                 tracks: Ok(()),
             },
@@ -890,6 +1019,7 @@ pub fn availability(path: &Path, comp: MobId) -> Availability {
                 video: omf_counts.0,
                 automation: omf_counts.1,
                 clip_gain: omf_counts.2,
+                fades: omf_counts.3,
                 empty_tracks: if !v2 { Err("not possible in this older kind of OMF file".into()) } else if p.empty > 0 { Ok(p.empty) } else { Err("no empty tracks in this sequence".into()) },
                 tracks: if v2 { Ok(()) } else { Err("not possible in this older kind of OMF file".into()) },
             },
@@ -906,6 +1036,7 @@ fn unavailable(is_aaf: bool, why: String) -> Availability {
         video: Err(why.clone()),
         automation: Err(why.clone()),
         clip_gain: Err(why.clone()),
+        fades: Err(why.clone()),
         empty_tracks: Err(why.clone()),
         tracks: Err(why),
     }
@@ -915,6 +1046,16 @@ fn unavailable(is_aaf: bool, why: String) -> Availability {
 pub fn prepare(input: &Path, output: &Path, comp: MobId, o: &Options) -> Result<Vec<String>, Error> {
     if input.canonicalize().ok() == output.canonicalize().ok() && output.exists() {
         return Err(Error::Unsupported("choose a different name: the original is never overwritten".into()));
+    }
+    // Removing fades and snapping both change the gaps between clips, so they are done one after
+    // the other: fades first, then everything else on that result.
+    if o.remove_fades && o.snap_fps.is_some() && is_aaf(input) {
+        let mid = output.with_extension("fades-step.aaf");
+        let mut notes = prepare(input, &mid, comp, &Options { remove_fades: true, ..Options::default() })?;
+        let rest = prepare(&mid, output, comp, &Options { remove_fades: false, ..o.clone() });
+        let _ = std::fs::remove_file(&mid);
+        notes.extend(rest?);
+        return Ok(notes);
     }
     let tmp = output.with_extension(format!("{}.part", output.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default()));
     let aaf = is_aaf(input);
@@ -936,6 +1077,14 @@ pub fn prepare(input: &Path, output: &Path, comp: MobId, o: &Options) -> Result<
             let plan = plan_omf(&f, comp, o, &empty)?;
             write_omf(input, &tmp, &plan, &f)?;
             notes.extend(plan.notes);
+        }
+        if o.remove_fades {
+            let removed = session_fades(input, comp).saturating_sub(session_fades(&tmp, comp));
+            for n in notes.iter_mut() {
+                if let Some(extra) = n.strip_prefix("fades:") {
+                    *n = format!("{removed} fade{} removed{extra}", if removed == 1 { "" } else { "s" });
+                }
+            }
         }
         if let Some(n) = verify(input, &tmp, comp, o)? {
             if n > 0 {
@@ -971,10 +1120,10 @@ pub fn prepare_to_aaf(input: &Path, output: &Path, comp: MobId, o: &Options) -> 
     let part = |ext: &str| output.with_extension(format!("{ext}.part"));
     let (omf_tmp, aaf_tmp) = (part("prep-omf"), part("prep-aaf"));
     let result = (|| {
-        let omf_opts = Options { remove_video: false, remove_automation: false, remove_clip_gain: false, ..o.clone() };
-        let aaf_opts = Options { remove_video: o.remove_video, remove_automation: o.remove_automation, remove_clip_gain: o.remove_clip_gain, ..Options::default() };
+        let omf_opts = Options { remove_video: false, remove_automation: false, remove_clip_gain: false, remove_fades: false, ..o.clone() };
+        let aaf_opts = Options { remove_video: o.remove_video, remove_automation: o.remove_automation, remove_clip_gain: o.remove_clip_gain, remove_fades: o.remove_fades, ..Options::default() };
         let omf_changes = omf_opts.timecode.is_some() || omf_opts.snap_fps.is_some() || omf_opts.remove_empty_tracks || !omf_opts.remove_tracks.is_empty() || omf_opts.track_names.is_some();
-        let aaf_changes = aaf_opts.remove_video || aaf_opts.remove_automation || aaf_opts.remove_clip_gain;
+        let aaf_changes = aaf_opts.remove_video || aaf_opts.remove_automation || aaf_opts.remove_clip_gain || aaf_opts.remove_fades;
         let mut notes = Vec::new();
         let src = if omf_changes {
             notes.extend(prepare(input, &omf_tmp, comp, &omf_opts)?);
@@ -1004,23 +1153,32 @@ pub fn prepare_to_aaf(input: &Path, output: &Path, comp: MobId, o: &Options) -> 
 
 /// Video tracks, automation curves and clip gain settings of an OMF's sequence: these are
 /// removed after converting to AAF.
-fn omf_counts(path: &Path, comp: MobId) -> (Result<usize, String>, Result<usize, String>, Result<usize, String>) {
-    let read = || -> Result<(usize, usize, usize), Error> {
+fn omf_counts(path: &Path, comp: MobId) -> (Result<usize, String>, Result<usize, String>, Result<usize, String>, Result<usize, String>) {
+    let read = || -> Result<(usize, usize, usize, usize), Error> {
         let p = crate::read_any(path)?;
         let i = p.mobs.iter().position(|m| m.id == comp && matches!(m.kind, MobKind::Composition)).ok_or_else(|| Error::Corrupt("the sequence was not found in the file".into()))?;
         let s = Session::build(&p, i);
         let auto = s.tracks.iter().map(|t| t.automation.len()).sum();
         let gain = s.tracks.iter().flat_map(|t| &t.clips).filter(|c| !c.gains.is_empty()).count();
-        Ok((count_video(&p, comp), auto, gain))
+        let fades = s.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.fade_in > 0.0) as usize + (c.fade_out > 0.0) as usize).sum();
+        Ok((count_video(&p, comp), auto, gain, fades))
     };
     match read() {
-        Ok((v, a, g)) => (
+        Ok((v, a, g, fd)) => (
             if v > 0 { Ok(v) } else { Err("no video track in this file".into()) },
             if a > 0 { Ok(a) } else { Err("no automation in this file".into()) },
             if g > 0 { Ok(g) } else { Err("no clip gain in this file".into()) },
+            if fd > 0 { Ok(fd) } else { Err("no fades in this file".into()) },
         ),
-        Err(e) => (Err(e.to_string()), Err(e.to_string()), Err(e.to_string())),
+        Err(e) => (Err(e.to_string()), Err(e.to_string()), Err(e.to_string()), Err(e.to_string())),
     }
+}
+
+/// How many fades (fade ins and fade outs of clips) the sequence shows.
+fn session_fades(path: &Path, comp: MobId) -> usize {
+    let Ok(p) = crate::read_any(path) else { return 0 };
+    let Some(i) = p.mobs.iter().position(|m| m.id == comp && matches!(m.kind, MobKind::Composition)) else { return 0 };
+    Session::build(&p, i).tracks.iter().flat_map(|t| &t.clips).map(|c| (c.fade_in > 0.0) as usize + (c.fade_out > 0.0) as usize).sum()
 }
 
 /// For each audio track of the sequence, in viewer order, whether it has no clips.
@@ -1109,6 +1267,30 @@ fn verify(before: &Path, after: &Path, comp: MobId, o: &Options) -> Result<Optio
             let want = if o.remove_clip_gain { 1.0 } else { constant_gain(c0) };
             if (constant_gain(c1) - want).abs() > 1e-6 {
                 bad.push("clip gain");
+            }
+        }
+    }
+    if o.remove_fades {
+        // Clips next to a gap have no fade left; crossfades between touching clips are as before.
+        for ((_, t0), t1) in kept.iter().zip(&s1.tracks) {
+            let touching = |a: &crate::session::Clip, b: &crate::session::Clip| b.start <= a.end() + 1e-6;
+            for (i, (c0, c1)) in t0.clips.iter().zip(&t1.clips).enumerate() {
+                let prev = i.checked_sub(1).map(|k| &t1.clips[k]);
+                let next = t1.clips.get(i + 1);
+                if prev.map(|p| touching(p, c1)).unwrap_or(false) {
+                    if (c1.fade_in - c0.fade_in).abs() > 1e-6 {
+                        bad.push("crossfade changed");
+                    }
+                } else if c1.fade_in > 1e-9 {
+                    bad.push("fade in left");
+                }
+                if next.map(|n| touching(c1, n)).unwrap_or(false) {
+                    if (c1.fade_out - c0.fade_out).abs() > 1e-6 {
+                        bad.push("crossfade changed");
+                    }
+                } else if c1.fade_out > 1e-9 {
+                    bad.push("fade out left");
+                }
             }
         }
     }

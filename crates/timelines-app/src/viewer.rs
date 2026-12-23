@@ -8,13 +8,14 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use timelines::audio::Pcm;
-use timelines::model::{Essence, Project};
-use timelines::session::{self, Session};
+use timelines::model::{AudioContainer, Essence, Project};
+use timelines::session::{self, Clip, MediaFile, Session, Source, Track};
 
 use crate::dialog::{Dialog, Kind};
 use crate::player::{Mix, Player};
 use crate::tc::{self, RATES};
 use crate::theme;
+use crate::video::VideoView;
 
 const HEADS_W: f32 = 232.0;
 const RULER_H: f32 = 32.0;
@@ -49,15 +50,37 @@ enum Ask {
     LinkAudio,
     ClipReport,
     Convert(PathBuf),
+    Video,
 }
 
 enum Loaded {
     File(usize, Result<(Arc<Pcm>, Arc<Peaks>), String>),
 }
 
+/// Sample rate the video's audio is decoded at (mono, to keep long videos small).
+const VIDEO_AUDIO_RATE: u32 = 24000;
+
+/// An imported video: its picture, its audio as a reference lane, and where it sits.
+struct VideoState {
+    view: VideoView,
+    audio: Option<Arc<Pcm>>,
+    peaks: Option<Arc<Peaks>>,
+    audio_rx: Option<Receiver<Result<(Arc<Pcm>, Arc<Peaks>), String>>>,
+    audio_err: Option<String>,
+    /// Frames the video is moved later (negative: earlier) against where its timecode puts it.
+    offset: i32,
+    /// Place the video by its start timecode (otherwise at the start of the timeline).
+    by_tc: bool,
+    /// The start the mix was last built for.
+    applied: f64,
+}
+
+type VideoProbe = Receiver<Result<timelines::video::VideoInfo, String>>;
+
 pub struct Viewer {
     path: Option<PathBuf>,
     link_media: bool,
+    split_media: bool,
     project: Option<Project>,
     comps: Vec<(usize, String)>,
     comp: usize,
@@ -87,11 +110,17 @@ pub struct Viewer {
     dialog: Dialog<Ask>,
     scrubbing: bool,
     fit_next: bool,
+    video: Option<VideoState>,
+    video_probe: Option<VideoProbe>,
+    show_video: bool,
 }
 
 impl Viewer {
     pub fn new() -> Viewer {
-        let player = Player::new();
+        Viewer::with_player(Player::new())
+    }
+
+    fn with_player(player: Player) -> Viewer {
         let status = match &player.error {
             Some(e) => format!("Playback is unavailable: {e}"),
             None => "Open an OMF or AAF file, or drop one on the window".into(),
@@ -99,6 +128,7 @@ impl Viewer {
         Viewer {
             path: None,
             link_media: false,
+            split_media: false,
             project: None,
             comps: Vec::new(),
             comp: 0,
@@ -128,6 +158,9 @@ impl Viewer {
             dialog: Dialog::default(),
             scrubbing: false,
             fit_next: true,
+            video: None,
+            video_probe: None,
+            show_video: true,
         }
     }
 
@@ -179,11 +212,13 @@ impl Viewer {
         self.tc_text = tc::frames_to_tc(self.tc_start, &RATES[self.rate]);
         self.player.shared.set_end(s.duration);
         self.player.shared.set_pos(0.0);
+        self.session = Some(s);
+        self.video_slots();
         self.view_x = 0.0;
         self.scroll_y = 0.0;
         self.fit_next = true;
-        self.session = Some(s);
         self.sync_mixer();
+        self.rebuild_mix();
         self.decode(None, ctx);
         self.update_status();
     }
@@ -241,9 +276,7 @@ impl Viewer {
             }
         }
         if changed {
-            if let Some(s) = &self.session {
-                *self.player.shared.mix.lock().unwrap() = Some(Arc::new(Mix::build(s, &self.pcm)));
-            }
+            self.rebuild_mix();
             if self.pending == 0 {
                 self.rx = None;
             }
@@ -286,7 +319,7 @@ impl Viewer {
         self.player.shared.playing.load(Ordering::Relaxed)
     }
     fn duration(&self) -> f64 {
-        self.session.as_ref().map(|s| s.duration).unwrap_or(0.0)
+        self.view_duration()
     }
     fn seek(&mut self, t: f64) {
         self.player.shared.set_pos(t.clamp(0.0, self.duration()));
@@ -328,6 +361,7 @@ impl Viewer {
             Ask::LinkAudio => self.link_audio_files(&paths, ctx),
             Ask::ClipReport => self.clip_report_to(&paths[0]),
             Ask::Convert(path) => self.convert_to(&path, &paths[0]),
+            Ask::Video => self.open_video(&paths[0], ctx),
         }
     }
 
@@ -394,7 +428,7 @@ impl Viewer {
         } else {
             timelines::Media::Embed
         };
-        self.status = match timelines::convert_file_with(path, out, &timelines::ConvertOptions { media }) {
+        self.status = match timelines::convert_file_with(path, out, &timelines::ConvertOptions { media, split_interleaved: self.split_media }) {
             Ok(r) => format!(
                 "Saved {}: {} tracks, {} clips, {} fades, {} clip gains",
                 out.file_name().unwrap_or_default().to_string_lossy(),
@@ -405,6 +439,10 @@ impl Viewer {
             ) + &match (&r.media_folder, r.linked_files) {
                 (Some(d), n) => format!(", {n} audio files linked in {}", d.display()),
                 _ => ", audio embedded".to_string(),
+            } + &if self.split_media {
+                format!(", {} extra track(s) and {} interleaved file(s) split to mono", r.tracks_split, r.files_split)
+            } else {
+                String::new()
             },
             Err(e) => format!("Conversion failed: {e}"),
         };
@@ -448,6 +486,7 @@ impl Viewer {
     pub fn ui(&mut self, root: &mut egui::Ui) {
         let ctx = root.ctx().clone();
         self.poll();
+        self.poll_video(&ctx);
         self.dialog_answer(&ctx);
         self.prep.dialog_answer();
         if let Some(msg) = self.tools.poll(&ctx) {
@@ -486,6 +525,14 @@ impl Viewer {
                     ui.add_enabled_ui(has, |ui| {
                         ui.menu_button("Tools", |ui| self.tools.menu(ui, self.session.as_ref(), &ctx));
                     });
+                    let vlabel = if self.video.is_some() { "Video" } else { "Open video…" };
+                    if ui.add_enabled(has, egui::Button::new(vlabel)).on_hover_text("Add a video to check the sync against the picture").clicked() {
+                        if self.video.is_some() {
+                            self.show_video = !self.show_video;
+                        } else {
+                            self.open_video_dialog(&ctx);
+                        }
+                    }
                     if ui.add_enabled(has, egui::Button::new("Clip report (CSV)")).clicked() {
                         self.clip_report(&ctx);
                     }
@@ -495,6 +542,7 @@ impl Viewer {
                     }
                     if is_omf {
                         ui.checkbox(&mut self.link_media, "Link media").on_hover_text("Write the audio to a media folder next to the AAF and link to it, instead of embedding it in the AAF");
+                        ui.checkbox(&mut self.split_media, "Split stereo").on_hover_text("Split interleaved (stereo) audio into mono files, with an extra track for each extra channel, for DAWs that cannot read interleaved files");
                     }
                     ui.add_space(8.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -756,7 +804,7 @@ impl Viewer {
             self.show_diag = open;
         }
         self.tools.windows(&ctx);
-
+        self.video_window(&ctx);
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
@@ -808,13 +856,16 @@ impl Viewer {
         let painter = ui.painter_at(full.expand(4.0));
         painter.rect_filled(full, 12.0, p.surface);
 
-        let Some(s) = self.session.clone() else {
+        let Some(s) = self.view_session() else {
             self.empty_state(ui, full);
             painter.rect_stroke(full, 12.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
             return;
         };
         let inner = full.shrink(1.0);
         let painter = ui.painter_at(inner);
+        let orig_files = self.session.as_ref().map(|s| s.files.len()).unwrap_or(0);
+        let orig_tracks = self.session.as_ref().map(|s| s.tracks.len()).unwrap_or(0);
+        let (pcmv, peaksv) = self.pcm_peaks_view();
         let lanes_x = inner.left() + HEADS_W;
         let ruler = Rect::from_min_max(Pos2::new(lanes_x, inner.top()), Pos2::new(inner.right(), inner.top() + RULER_H));
         let lanes = Rect::from_min_max(Pos2::new(lanes_x, ruler.bottom()), Pos2::new(inner.right(), inner.bottom() - BAR_H));
@@ -868,7 +919,7 @@ impl Viewer {
         painter.text(
             Pos2::new(corner.left() + 14.0, corner.center().y),
             Align2::LEFT_CENTER,
-            format!("{} TRACKS", s.tracks.len()),
+            format!("{} TRACKS", orig_tracks),
             theme::semibold(10.5),
             p.text_faint,
         );
@@ -952,7 +1003,7 @@ impl Viewer {
                             let wave_top = r.top() + HEAD + 2.0;
                             let band = (r.bottom() - 3.0 - wave_top) / c.sources.len().max(1) as f32;
                             let cols = (xa.max(lanes.left()).floor() as i32, xb.min(lanes.right()).ceil() as i32);
-                            handle_wave(&hp, c, &self.peaks, &self.pcm, cols, (lanes_x, view_x, pps), (wave_top, band), tc.wave.gamma_multiply(0.4));
+                            handle_wave(&hp, c, &peaksv, &pcmv, cols, (lanes_x, view_x, pps), (wave_top, band), tc.wave.gamma_multiply(0.4));
                         }
                         hp.rect_stroke(r, corners, Stroke::new(1.0, tc.edge.gamma_multiply(0.45)), StrokeKind::Inside);
                     }
@@ -964,8 +1015,8 @@ impl Viewer {
                     continue;
                 }
                 let r = Rect::from_min_max(Pos2::new(x0, top + 5.0), Pos2::new(x1.max(x0 + 1.0), top + LANE_H - 5.0));
-                let online = c.sources.iter().any(|s| s.map(|s| self.pcm.get(s.file).map(|p| p.is_some()).unwrap_or(false)).unwrap_or(false));
-                let missing = c.sources.iter().all(|s| s.map(|s| !s_online(&self.session, s.file)).unwrap_or(true));
+                let online = c.sources.iter().any(|s| s.map(|s| pcmv.get(s.file).map(|p| p.is_some()).unwrap_or(false)).unwrap_or(false));
+                let missing = c.sources.iter().all(|s| s.map(|s| s.file < orig_files && !s_online(&self.session, s.file)).unwrap_or(true));
                 let cp = ui.painter_at(r.intersect(lanes));
                 const HEAD: f32 = 17.0;
                 if missing {
@@ -993,7 +1044,7 @@ impl Viewer {
                     let xb = x1.min(lanes.right()).ceil() as i32;
                     for (ch, src) in c.sources.iter().enumerate() {
                         let Some(src) = src else { continue };
-                        let (Some(Some(pk)), Some(Some(pcm))) = (self.peaks.get(src.file), self.pcm.get(src.file)) else { continue };
+                        let (Some(Some(pk)), Some(Some(pcm))) = (peaksv.get(src.file), pcmv.get(src.file)) else { continue };
                         let pch = (src.channel as usize).min(pk.fine.len().saturating_sub(1));
                         let mid = wave_top + band * (ch as f32 + 0.5);
                         let half = band * 0.47;
@@ -1181,7 +1232,8 @@ impl Viewer {
         let hovered = lresp.hover_pos().and_then(|hp| {
             let ti = ((hp.y - lanes.top() + self.scroll_y) / LANE_H).floor();
             let t = view_x + ((hp.x - lanes_x) as f64 / pps);
-            let tr = s.tracks.get(usize::try_from(ti as i64).ok()?)?;
+            // Only the file's own tracks: the video's reference lane has no handles.
+            let tr = s.tracks[..orig_tracks].get(usize::try_from(ti as i64).ok()?)?;
             tr.clips.iter().find(|c| t >= c.start && t < c.end()).map(|c| (ti as usize, c))
         });
         if let Some((ti, c)) = hovered {
@@ -1337,6 +1389,387 @@ fn handle_wave(cp: &egui::Painter, c: &session::Clip, peaks: &[Option<Arc<Peaks>
                 hi = hi.max(v[1]);
             }
             cp.rect_filled(Rect::from_min_max(Pos2::new(px as f32, mid - hi.min(1.0) * half), Pos2::new(px as f32 + 1.0, (mid - lo.max(-1.0) * half).max(mid - hi.min(1.0) * half + 1.0))), 0.0, color);
+        }
+    }
+}
+
+/// Importing a video: its picture, its audio as a reference lane, and where it sits.
+impl Viewer {
+    pub fn is_video(p: &Path) -> bool {
+        timelines::video::is_video(p)
+    }
+
+    fn open_video_dialog(&mut self, ctx: &egui::Context) {
+        self.dialog.open(ctx, Ask::Video, Kind::File, rfd::AsyncFileDialog::new().add_filter("Video", timelines::video::EXTENSIONS));
+    }
+
+    /// Reads the video's details in the background, then shows it.
+    pub fn open_video(&mut self, path: &Path, ctx: &egui::Context) {
+        if self.session.is_none() {
+            self.status = "Open an OMF or AAF first, then add the video".into();
+            return;
+        }
+        let (tx, rx) = channel();
+        let (p, c) = (path.to_path_buf(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(timelines::video::probe(&p).map_err(|e| e.to_string()));
+            c.request_repaint();
+        });
+        self.video_probe = Some(rx);
+        self.status = format!("Reading {}…", path.file_name().unwrap_or_default().to_string_lossy());
+    }
+
+    fn attach_video(&mut self, info: timelines::video::VideoInfo, ctx: &egui::Context) {
+        let audio_rx = if info.has_audio {
+            let (tx, rx) = channel();
+            let (p, c) = (info.path.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let r = timelines::video::decode_audio(&p, VIDEO_AUDIO_RATE).map_err(|e| e.to_string()).map(|pcm| {
+                    let k = Arc::new(peaks_of(&pcm));
+                    (Arc::new(pcm), k)
+                });
+                let _ = tx.send(r);
+                c.request_repaint();
+            });
+            Some(rx)
+        } else {
+            None
+        };
+        let by_tc = info.timecode.is_some();
+        self.status = format!(
+            "Video {}: {}×{}, {:.3} fps, {}",
+            info.path.file_name().unwrap_or_default().to_string_lossy(),
+            info.width,
+            info.height,
+            info.fps(),
+            info.timecode.as_deref().map(|t| format!("starts at {t}")).unwrap_or_else(|| "no timecode in the file".into())
+        );
+        self.video = Some(VideoState { view: VideoView::new(info), audio: None, peaks: None, audio_rx, audio_err: None, offset: 0, by_tc, applied: f64::NAN });
+        self.show_video = true;
+        self.video_slots();
+        self.rebuild_mix();
+    }
+
+    fn remove_video(&mut self) {
+        self.video = None;
+        self.video_probe = None;
+        self.video_slots();
+        self.rebuild_mix();
+    }
+
+    /// Takes in a finished probe or audio decode, and re-places the video when its start moved.
+    fn poll_video(&mut self, ctx: &egui::Context) {
+        let mut probed = None;
+        if let Some(rx) = &self.video_probe {
+            match rx.try_recv() {
+                Ok(r) => probed = Some(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => self.video_probe = None,
+            }
+        }
+        if let Some(r) = probed {
+            self.video_probe = None;
+            match r {
+                Ok(info) => self.attach_video(info, ctx),
+                Err(e) => self.status = format!("Could not open the video: {e}"),
+            }
+        }
+        let mut audio_in = false;
+        if let Some(v) = &mut self.video {
+            if let Some(rx) = &v.audio_rx {
+                match rx.try_recv() {
+                    Ok(Ok((p, k))) => {
+                        v.audio = Some(p);
+                        v.peaks = Some(k);
+                        v.audio_rx = None;
+                        audio_in = true;
+                    }
+                    Ok(Err(e)) => {
+                        v.audio_err = Some(e);
+                        v.audio_rx = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(_) => v.audio_rx = None,
+                }
+            }
+        }
+        if audio_in {
+            self.video_slots();
+            self.rebuild_mix();
+        }
+        if self.video.is_some() {
+            let st = self.video_start();
+            let applied = self.video.as_ref().map(|v| v.applied).unwrap_or(f64::NAN);
+            if !((st - applied).abs() <= 1e-9) {
+                if let Some(v) = &mut self.video {
+                    v.applied = st;
+                }
+                self.rebuild_mix();
+            }
+        }
+    }
+
+    /// The video's counting rate in [`RATES`].
+    fn video_rate(info: &timelines::video::VideoInfo) -> usize {
+        tc::rate_for(info.fps().round() as u16, info.drop_frame(), info.fps())
+    }
+
+    /// The video's start timecode as frames at its own rate.
+    fn video_tc_frames(info: &timelines::video::VideoInfo) -> Option<(i64, usize)> {
+        let r = Self::video_rate(info);
+        tc::parse(info.timecode.as_deref()?, &RATES[r]).map(|f| (f, r))
+    }
+
+    /// Seconds from the start of the timeline to the video's first frame, going by timecode.
+    fn video_tc_pos(&self) -> Option<f64> {
+        let v = self.video.as_ref()?;
+        let (f, r) = Self::video_tc_frames(&v.view.info)?;
+        Some(f as f64 / RATES[r].fps - self.tc_start as f64 / RATES[self.rate].fps)
+    }
+
+    /// Whether the video really is placed by its timecode: asked for, and not hours away.
+    fn video_by_tc(&self) -> bool {
+        let Some(v) = &self.video else { return false };
+        if !v.by_tc {
+            return false;
+        }
+        let dur = self.session.as_ref().map(|s| s.duration).unwrap_or(0.0);
+        match self.video_tc_pos() {
+            Some(t) => !(t > dur + 600.0 || t + v.view.info.duration < -600.0),
+            None => false,
+        }
+    }
+
+    /// Where the video's first frame sits on the timeline, in seconds.
+    fn video_start(&self) -> f64 {
+        let Some(v) = &self.video else { return 0.0 };
+        let base = if self.video_by_tc() { self.video_tc_pos().unwrap_or(0.0) } else { 0.0 };
+        base + v.offset as f64 / v.view.info.fps()
+    }
+
+    fn view_duration(&self) -> f64 {
+        let d = self.session.as_ref().map(|s| s.duration).unwrap_or(0.0);
+        match &self.video {
+            Some(v) => d.max(self.video_start() + v.view.info.duration),
+            None => d,
+        }
+    }
+
+    /// The session as shown and played: the file's tracks, plus a lane with the video's audio.
+    fn view_session(&self) -> Option<Session> {
+        let mut s = self.session.clone()?;
+        if let Some(v) = &self.video {
+            let start = self.video_start();
+            if let Some(a) = &v.audio {
+                let nf = s.files.len();
+                let name = v.view.info.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                s.files.push(MediaFile {
+                    name: name.clone(),
+                    locator: None,
+                    essence: Essence::Missing,
+                    container: AudioContainer::Pcm,
+                    rate: a.rate,
+                    channels: 1,
+                    bits: 32,
+                    length: a.frames() as i64,
+                });
+                s.tracks.push(Track {
+                    name: format!("Video: {name}"),
+                    channels: 1,
+                    clips: vec![Clip {
+                        name,
+                        start,
+                        len: a.frames() as f64 / a.rate,
+                        offset: 0.0,
+                        sources: vec![Some(Source { file: nf, channel: 0 })],
+                        gains: Vec::new(),
+                        fade_in: 0.0,
+                        fade_out: 0.0,
+                    }],
+                    automation: Vec::new(),
+                });
+            }
+            s.duration = s.duration.max(start + v.view.info.duration);
+        }
+        Some(s)
+    }
+
+    /// Decoded audio and peaks by file number, with the video's audio after the session's files.
+    fn pcm_peaks_view(&self) -> (Vec<Option<Arc<Pcm>>>, Vec<Option<Arc<Peaks>>>) {
+        let (mut pcm, mut pk) = (self.pcm.clone(), self.peaks.clone());
+        if let Some(v) = &self.video {
+            if v.audio.is_some() {
+                pcm.push(v.audio.clone());
+                pk.push(v.peaks.clone());
+            }
+        }
+        (pcm, pk)
+    }
+
+    /// Hands the player the current mix, and its end.
+    fn rebuild_mix(&self) {
+        let Some(s) = self.view_session() else { return };
+        let (pcm, _) = self.pcm_peaks_view();
+        *self.player.shared.mix.lock().unwrap() = Some(Arc::new(Mix::build(&s, &pcm)));
+        self.player.shared.set_end(s.duration);
+    }
+
+    /// Keeps mute, solo and meters one longer than the tracks while the video's lane is there.
+    /// The video's lane starts muted, so the video does not double up the session's audio.
+    fn video_slots(&mut self) {
+        let n = self.session.as_ref().map(|s| s.tracks.len()).unwrap_or(0);
+        let lane = self.video.as_ref().map(|v| v.audio.is_some()).unwrap_or(false) as usize;
+        while self.mute.len() < n + lane {
+            self.mute.push(true);
+            self.solo.push(false);
+            self.meters.push(0.0);
+        }
+        self.mute.truncate(n + lane);
+        self.solo.truncate(n + lane);
+        self.meters.truncate(n + lane);
+        self.sync_mixer();
+    }
+
+    /// The Video window: the picture, and the controls for placing it.
+    fn video_window(&mut self, ctx: &egui::Context) {
+        if self.video.is_none() || !self.show_video || self.session.is_none() {
+            return;
+        }
+        let p = theme::pal(ctx);
+        let pos = self.pos();
+        let playing = self.playing();
+        let start = self.video_start();
+        let tc_pos = self.video_tc_pos();
+        let effective_tc = self.video_by_tc();
+        let tl_tc = self.tc_at(pos);
+        let mut open = true;
+        let (mut set_start, mut remove, mut other) = (false, false, false);
+        let mut moved = false;
+        let v = self.video.as_mut().unwrap();
+        let n = v.view.update(ctx, pos - start, playing);
+        let info = v.view.info.clone();
+        let vtc = Self::video_tc_frames(&info);
+        egui::Window::new(RichText::new("Video").font(theme::semibold(14.0))).open(&mut open).collapsible(false).resizable(true).default_pos(egui::pos2(60.0, 160.0)).default_width(520.0).show(ctx, |ui| {
+            let w = ui.available_width().max(260.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(w, (w as f64 / info.aspect) as f32), Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 6.0, Color32::BLACK);
+            match (v.view.texture(), n) {
+                (Some(t), Some(_)) => {
+                    painter.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                _ => {
+                    let msg = if let Some(e) = &v.view.error {
+                        e.clone()
+                    } else if n.is_none() {
+                        "No picture at this position".to_string()
+                    } else {
+                        "Loading…".to_string()
+                    };
+                    painter.text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(13.0), Color32::from_gray(150));
+                }
+            }
+            // The two timecodes side by side show at a glance whether picture and sound agree.
+            let mut lines = vec![format!("TIMELINE {tl_tc}")];
+            if let (Some(n), Some((f, r))) = (n, vtc) {
+                lines.push(format!("VIDEO    {}", tc::frames_to_tc(f + n, &RATES[r])));
+            }
+            let bar = Rect::from_min_size(rect.left_bottom() - Vec2::new(0.0, 8.0 + 17.0 * lines.len() as f32), Vec2::new(222.0, 4.0 + 17.0 * lines.len() as f32)).translate(Vec2::new(8.0, 0.0));
+            painter.rect_filled(bar, 4.0, Color32::from_black_alpha(150));
+            for (i, l) in lines.iter().enumerate() {
+                painter.text(bar.left_top() + Vec2::new(7.0, 2.0 + 17.0 * i as f32), Align2::LEFT_TOP, l, FontId::monospace(12.5), Color32::WHITE);
+            }
+            ui.add_space(4.0);
+            let name = info.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            ui.add(egui::Label::new(RichText::new(format!("{name}  ·  {}×{}  ·  {:.3} fps  ·  {}", info.width, info.height, info.fps(), info.codec)).size(12.0).color(p.text_dim)).truncate());
+            ui.label(RichText::new(match &info.timecode {
+                Some(t) => format!("Start timecode {t}"),
+                None => "There is no timecode in this file, so it is placed at the start of the timeline".to_string(),
+            }).size(12.0).color(p.text_dim));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Offset");
+                if ui.button("−").on_hover_text("Move the video one frame earlier").clicked() {
+                    v.offset -= 1;
+                    moved = true;
+                }
+                if ui.add(egui::DragValue::new(&mut v.offset).speed(0.2).suffix(" fr")).changed() {
+                    moved = true;
+                }
+                if ui.button("+").on_hover_text("Move the video one frame later").clicked() {
+                    v.offset += 1;
+                    moved = true;
+                }
+                ui.label(RichText::new(format!("{:+.1} ms", v.offset as f64 / info.fps() * 1000.0)).font(FontId::monospace(12.0)).color(p.text_dim));
+                if ui.add_enabled(v.offset != 0, egui::Button::new("Reset")).clicked() {
+                    v.offset = 0;
+                    moved = true;
+                }
+            });
+            ui.label(RichText::new("Later is positive: the picture moves right, against the audio. Changes only what you see and hear here, not the files.").size(11.0).color(p.text_faint));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Place by");
+                let before = v.by_tc;
+                ui.add_enabled_ui(info.timecode.is_some(), |ui| {
+                    egui::ComboBox::from_id_salt("video_place").selected_text(if v.by_tc && info.timecode.is_some() { "Video timecode" } else { "Start of timeline" }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut v.by_tc, true, "Video timecode");
+                        ui.selectable_value(&mut v.by_tc, false, "Start of timeline");
+                    });
+                });
+                if before != v.by_tc {
+                    moved = true;
+                }
+                if ui.add_enabled(vtc.is_some(), egui::Button::new("Set session start to video timecode")).on_hover_text("Use the video's start timecode and frame rate as the session's").clicked() {
+                    set_start = true;
+                }
+            });
+            if v.by_tc && info.timecode.is_some() && !effective_tc {
+                ui.label(RichText::new(format!("The video's timecode is hours away from this session's ({}), so it sits at the start. Set the session start to the video's timecode to place it by timecode.", tc_pos.map(|t| format!("{t:+.0} s")).unwrap_or_default())).size(11.5).color(p.accent));
+            }
+            ui.add_space(4.0);
+            let lane = if !info.has_audio {
+                "This video has no audio.".to_string()
+            } else if v.audio_rx.is_some() {
+                "Reading the audio…".to_string()
+            } else if let Some(e) = &v.audio_err {
+                format!("The audio could not be read: {e}")
+            } else {
+                "The video's audio is the last lane, muted. Press its M to unmute, or S to hear it on its own.".to_string()
+            };
+            ui.label(RichText::new(lane).size(11.5).color(p.text_dim));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button("Open another video…").clicked() {
+                    other = true;
+                }
+                if ui.button("Remove video").clicked() {
+                    remove = true;
+                }
+            });
+        });
+        if !open {
+            self.show_video = false;
+        }
+        if set_start {
+            if let Some((f, r)) = vtc {
+                self.rate = r;
+                self.tc_start = f;
+                self.tc_text = tc::frames_to_tc(f, &RATES[r]);
+                if let Some(v) = &mut self.video {
+                    v.by_tc = true;
+                }
+                self.status = format!("Session start set to {} at {} fps", self.tc_text, RATES[r].label);
+            }
+        }
+        if moved || set_start {
+            self.rebuild_mix();
+        }
+        if other {
+            self.open_video_dialog(ctx);
+        }
+        if remove {
+            self.remove_video();
         }
     }
 }
@@ -1525,5 +1958,85 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: Pos2, fg: Color32, s: f32) {
             p.add(egui::Shape::line(vec![v(7.0, -2.0), v(7.0, 5.0), v(-5.0, 5.0)], st));
             p.add(poly(vec![v(-4.0, 1.0), v(-9.0, 5.0), v(-4.0, 9.0)]));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The video's audio lands where the video's timecode puts it, and moves with the offset.
+    #[test]
+    fn video_lane_lines_up() {
+        let Ok(omf) = std::env::var("TIMELINES_TEST_FILE") else { return };
+        let dir = std::env::temp_dir().join(format!("tl-viewer-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vid = dir.join("v.mov");
+        // 25 fps video starting at 00:00:02:00 whose tone starts 0.5 s into the video.
+        let st = std::process::Command::new(timelines::video::find_tool("ffmpeg"))
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25:duration=3", "-f", "lavfi", "-i", "sine=frequency=1000:duration=1:sample_rate=48000"])
+            .args(["-af", "adelay=500:all=1,apad=whole_dur=3", "-timecode", "00:00:02:00", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-t", "3"])
+            .arg(&vid)
+            .status();
+        if !matches!(st, Ok(s) if s.success()) {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut v = Viewer::with_player(Player::silent());
+        v.open(Path::new(&omf), &ctx);
+        let n = v.session.as_ref().unwrap().tracks.len();
+        assert_eq!(v.tc_start, 0, "the test file starts at 00:00:00:00");
+        v.attach_video(timelines::video::probe(&vid).unwrap(), &ctx);
+        for _ in 0..200 {
+            v.poll_video(&ctx);
+            if v.video.as_ref().unwrap().audio.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let s = v.view_session().unwrap();
+        assert_eq!(s.tracks.len(), n + 1);
+        assert_eq!(v.mute.len(), n + 1);
+        assert!(v.mute[n], "the video lane starts muted");
+        let lane = &s.tracks[n].clips[0];
+        assert!((lane.start - 2.0).abs() < 1e-6, "placed by timecode: {}", lane.start);
+
+        // Listen to the video lane alone and find when the tone starts.
+        let tone_at = |v: &Viewer| -> f64 {
+            let s = v.view_session().unwrap();
+            let (pcm, _) = v.pcm_peaks_view();
+            let mix = Arc::new(Mix::build(&s, &pcm));
+            let mut solo = vec![false; n + 1];
+            solo[n] = true;
+            let start = 0.0;
+            let out = crate::player::render_offline(mix, vec![false; n + 1], solo, start, 48000 * 5, 48000.0);
+            start + out.iter().position(|f| f[0].abs() > 0.05).expect("tone") as f64 / 48000.0
+        };
+        let t0 = tone_at(&v);
+        assert!((t0 - 2.5).abs() < 0.03, "tone at {t0}, want 2.5");
+        // Five frames later at 25 fps is 200 ms.
+        v.video.as_mut().unwrap().offset = 5;
+        let t1 = tone_at(&v);
+        assert!((t1 - 2.7).abs() < 0.03, "tone at {t1}, want 2.7");
+        // Place at the start of the timeline instead: no timecode shift.
+        {
+            let vs = v.video.as_mut().unwrap();
+            vs.offset = 0;
+            vs.by_tc = false;
+        }
+        let t2 = tone_at(&v);
+        assert!((t2 - 0.5).abs() < 0.03, "tone at {t2}, want 0.5");
+        // Setting the session start to the video's timecode keeps it in place by timecode.
+        v.video.as_mut().unwrap().by_tc = true;
+        v.tc_start = tc::tc_to_frames(0, 0, 2, 0, &RATES[v.rate]);
+        assert!(v.video_start().abs() < 1e-3, "{}", v.video_start());
+        // A video whose timecode is hours away falls back to the start of the timeline.
+        v.tc_start = 0;
+        let (f, r) = Viewer::video_tc_frames(&v.video.as_ref().unwrap().view.info).unwrap();
+        assert_eq!((f, RATES[r].label), (50, "25"));
+        v.tc_start = tc::tc_to_frames(5, 0, 0, 0, &RATES[v.rate]);
+        assert!(!v.video_by_tc());
+        assert!(v.video_start().abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
