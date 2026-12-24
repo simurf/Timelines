@@ -168,6 +168,15 @@ pub enum MobKind {
     Master,
     /// A source mob describing an audio file.
     File { descriptor: AudioDescriptor, essence: Essence, locator: Option<String> },
+    /// The tape or film a file was recorded from. Its timecode slots give the clips their
+    /// source timecode.
+    Source(SourceKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    Tape,
+    Film,
 }
 
 #[derive(Debug, Clone)]

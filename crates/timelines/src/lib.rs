@@ -189,7 +189,7 @@ pub fn convert_file_with(input: &Path, output: &Path, opts: &ConvertOptions) -> 
                 model::Essence::External { .. } => r.external_files += 1,
                 model::Essence::Missing => r.missing_files += 1,
             },
-            model::MobKind::Master => {}
+            model::MobKind::Master | model::MobKind::Source(_) => {}
         }
     }
     r.external_files -= linked.min(r.external_files);
@@ -300,6 +300,14 @@ pub fn describe(p: &model::Project) -> String {
                     d.sample_rate.as_f64(),
                     d.length
                 );
+            }
+            MobKind::Source(k) => {
+                let _ = writeln!(out, "{} \"{}\"", if *k == SourceKind::Tape { "TAPE" } else { "FILM" }, m.name.clone().unwrap_or_default());
+                for s in &m.slots {
+                    if let Segment::Timecode { start, fps, drop, .. } = &s.segment {
+                        let _ = writeln!(out, "  source timecode starts at frame {start} ({fps} fps{})", if *drop { ", drop frame" } else { "" });
+                    }
+                }
             }
             MobKind::Master => {}
         }

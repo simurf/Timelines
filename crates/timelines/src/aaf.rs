@@ -60,6 +60,8 @@ mod class {
     pub const CONTROL_POINT: &str = "0d010101-0101-1900-060e-2b3402060101";
     pub const TIMECODE: &str = "0d010101-0101-1400-060e-2b3402060101";
     pub const AIFC_DESCRIPTOR: &str = "0d010101-0101-2600-060e-2b3402060101";
+    pub const TAPE_DESCRIPTOR: &str = "0d010101-0101-2e00-060e-2b3402060101";
+    pub const FILM_DESCRIPTOR: &str = "0d010101-0101-2d00-060e-2b3402060101";
     pub const WAVE_DESCRIPTOR: &str = "0d010101-0101-2c00-060e-2b3402060101";
     pub const NETWORK_LOCATOR: &str = "0d010101-0101-3200-060e-2b3402060101";
     pub const ESSENCE_DATA: &str = "0d010101-0101-2300-060e-2b3402060101";
@@ -389,7 +391,7 @@ impl Builder {
         let class = match m.kind {
             MobKind::Composition => class::COMPOSITION_MOB,
             MobKind::Master => class::MASTER_MOB,
-            MobKind::File { .. } => class::SOURCE_MOB,
+            MobKind::File { .. } | MobKind::Source(_) => class::SOURCE_MOB,
         };
         // Physical track numbers: sound tracks are numbered 1..n in order (that is how
         // DAWs map them to tracks/channels); timecode gets 1.
@@ -434,6 +436,10 @@ impl Builder {
                 o = o.data(0x4408, auid_le(def::USAGE_TOP_LEVEL).to_vec());
             }
             MobKind::Master => {}
+            MobKind::Source(k) => {
+                let dclass = if *k == SourceKind::Tape { class::TAPE_DESCRIPTOR } else { class::FILM_DESCRIPTOR };
+                o = o.prop(0x4701, Prop::Strong("EssenceDescription", Obj::new(dclass)));
+            }
             MobKind::File { descriptor, essence: ess, locator } => {
                 let (dclass, summary_pid, codec) = match descriptor.container {
                     AudioContainer::Aifc => (class::AIFC_DESCRIPTOR, 0x3101, def::CODEC_AIFC),
@@ -602,6 +608,7 @@ pub fn write(project: &Project, out: &Path) -> Result<(), Error> {
         MobKind::Composition => 0,
         MobKind::Master => 1,
         MobKind::File { .. } => 2,
+        MobKind::Source(_) => 3,
     });
     let mut essence = Vec::new();
     let mut mobs: BTreeMap<usize, ([u8; 32], Obj)> = BTreeMap::new();
