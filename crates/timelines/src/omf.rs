@@ -783,10 +783,14 @@ impl OmfFile {
                     let Some(desc) = self.objref(o, "OMFI:SMOB:MediaDescription").and_then(|d| self.obj(d)) else {
                         continue;
                     };
-                    match self.file_source(o, desc, uid, &media, &omf_dir, &mut ex)? {
+                    match desc.class.as_str() {
+                        "MDTP" => MobKind::Source(SourceKind::Tape),
+                        "MDFM" => MobKind::Source(SourceKind::Film),
+                        _ => match self.file_source(o, desc, uid, &media, &omf_dir, &mut ex)? {
                         Some(k) => k,
-                        // Tape/import/physical source mobs end the chain; they carry no audio.
-                        None => continue,
+                            // Other source mobs (video files, imports) carry no audio.
+                            None => continue,
+                        },
                     }
                 }
                 _ => continue,
@@ -799,7 +803,7 @@ impl OmfFile {
                 let Some(trkd) = trkd else { continue }; // slots without track descriptors are internal
                 let edit_rate = self.rational(so, "OMFI:MSLT:EditRate").unwrap_or(Rational::new(25, 1));
                 let segment = ex.segment(seg_id, &mut Vec::new(), 0)?;
-                if matches!(kind, MobKind::Composition) && !matches!(segment.kind(), MediaKind::Sound | MediaKind::Timecode) {
+                if matches!(kind, MobKind::Composition | MobKind::Source(_)) && !matches!(segment.kind(), MediaKind::Sound | MediaKind::Timecode) {
                     continue; // video tracks are not useful in a DAW
                 }
                 slots.push(Slot {
@@ -820,6 +824,14 @@ impl OmfFile {
             let is_file = matches!(m.kind, MobKind::File { .. });
             for s in &mut m.slots {
                 unlink(&mut s.segment, &kept, is_file, &mut ex);
+            }
+        }
+        // A file may only point at tape slots that exist (video slots of tapes are not kept).
+        let tape_slots: HashMap<MobId, HashSet<u32>> =
+            mobs.iter().filter(|m| matches!(m.kind, MobKind::Source(_))).map(|m| (m.id, m.slots.iter().map(|s| s.id).collect())).collect();
+        for m in mobs.iter_mut().filter(|m| matches!(m.kind, MobKind::File { .. })) {
+            for s in &mut m.slots {
+                fix_source_links(&mut s.segment, &tape_slots);
             }
         }
         if !mobs.iter().any(|m| matches!(m.kind, MobKind::Composition)) {
@@ -1000,6 +1012,22 @@ pub(crate) fn find_external(locs: &[String], omf_dir: &Path, mob_name: Option<&s
 
 /// Replaces references to mobs that are not in the AAF with null references (an original
 /// source) in file mobs, and with offline clips elsewhere.
+fn fix_source_links(seg: &mut Segment, tapes: &HashMap<MobId, HashSet<u32>>) {
+    match seg {
+        Segment::Sequence { items, .. } => items.iter_mut().for_each(|i| fix_source_links(i, tapes)),
+        Segment::SourceClip { mob, slot, start, .. } => {
+            if let Some(slots) = tapes.get(mob) {
+                if !slots.contains(slot) {
+                    *mob = MobId::ZERO;
+                    *slot = 0;
+                    *start = 0;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn unlink(seg: &mut Segment, kept: &HashSet<MobId>, in_file_mob: bool, ex: &mut Extractor) {
     match seg {
         Segment::Sequence { items, .. } => {

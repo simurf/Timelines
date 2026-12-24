@@ -138,6 +138,29 @@ fn metadata_chunks(b: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
     out
 }
 
+/// Channel names from the `TRACK_LIST` of an iXML chunk (`<TRACK><INTERLEAVE_INDEX>1</..><NAME>Boom</..>`).
+fn ixml_channel_names(chunks: &[([u8; 4], Vec<u8>)], n: usize) -> Vec<Option<String>> {
+    let mut names = vec![None; n];
+    let Some((_, d)) = chunks.iter().find(|(id, _)| id == b"iXML") else { return names };
+    let text = String::from_utf8_lossy(d);
+    let tag = |s: &str, t: &str| -> Option<String> {
+        let a = s.find(&format!("<{t}>"))? + t.len() + 2;
+        let b = s[a..].find(&format!("</{t}>"))? + a;
+        Some(s[a..b].trim().to_string())
+    };
+    for part in text.split("<TRACK>").skip(1) {
+        let part = part.split("</TRACK>").next().unwrap_or(part);
+        let idx = tag(part, "INTERLEAVE_INDEX").and_then(|v| v.parse::<usize>().ok());
+        let name = tag(part, "NAME").filter(|v| !v.is_empty());
+        if let (Some(i), Some(name)) = (idx, name) {
+            if (1..=n).contains(&i) {
+                names[i - 1] = Some(name);
+            }
+        }
+    }
+    names
+}
+
 /// Appends chunks after the data chunk of a WAVE file made by `encode_wav`.
 fn add_chunks(wav: &mut Vec<u8>, chunks: &[([u8; 4], Vec<u8>)]) {
     if wav.len() & 1 == 1 {
@@ -188,10 +211,12 @@ fn split_files(p: &mut Project) -> (usize, usize) {
         };
         let n = pcm.channels.len();
         let chunks = audio::essence_bytes(essence).map(|b| metadata_chunks(&b)).unwrap_or_default();
+        let labels = ixml_channel_names(&chunks, n);
         let bits = if matches!(descriptor.bits, 16 | 24 | 32) { descriptor.bits } else { 24 };
         let rate = pcm.rate.round().max(1.0) as u32;
         let mut ids = Vec::new();
         for (c, samples) in pcm.channels.iter().enumerate() {
+            let c_idx = c;
             let mut wav = encode_wav(std::slice::from_ref(samples), rate, bits);
             let header = wav[..44.min(wav.len())].to_vec();
             add_chunks(&mut wav, &chunks);
@@ -221,7 +246,13 @@ fn split_files(p: &mut Project) -> (usize, usize) {
                     locator: None,
                 },
                 slots: vec![slot],
-                comments: m.comments.clone(),
+                comments: {
+                    let mut c = m.comments.clone();
+                    if let Some(l) = &labels[c_idx] {
+                        c.push(("Channel label".into(), l.clone()));
+                    }
+                    c
+                },
             });
         }
         map.push((m.id, descriptor.channels, m.clone(), ids));

@@ -106,6 +106,10 @@ fn split_files_are_named_per_channel() {
     assert_eq!(names, vec!["Stereo_L".to_string(), "Stereo_R".to_string()]);
 }
 
+fn ix_body() -> &'static [u8] {
+    b"<TRACK_LIST><TRACK><INTERLEAVE_INDEX>1</INTERLEAVE_INDEX><NAME>Boom</NAME></TRACK><TRACK><INTERLEAVE_INDEX>2</INTERLEAVE_INDEX><NAME>Lav</NAME></TRACK></TRACK_LIST>"
+}
+
 #[test]
 fn split_keeps_bext_and_ixml() {
     let mut extra = Vec::new();
@@ -113,9 +117,12 @@ fn split_keeps_bext_and_ixml() {
     extra.extend_from_slice(&6u32.to_le_bytes());
     extra.extend_from_slice(b"hello!");
     extra.extend_from_slice(b"iXML");
-    extra.extend_from_slice(&5u32.to_le_bytes());
-    extra.extend_from_slice(b"<a/>x");
-    extra.push(0);
+    let ix = b"<TRACK_LIST><TRACK><INTERLEAVE_INDEX>1</INTERLEAVE_INDEX><NAME>Boom</NAME></TRACK><TRACK><INTERLEAVE_INDEX>2</INTERLEAVE_INDEX><NAME>Lav</NAME></TRACK></TRACK_LIST>";
+    extra.extend_from_slice(&(ix.len() as u32).to_le_bytes());
+    extra.extend_from_slice(ix);
+    if ix.len() & 1 == 1 {
+        extra.push(0);
+    }
     let mut p = project_with(extra);
     timelines::split::split_interleaved(&mut p).unwrap();
     let mut n = 0;
@@ -123,7 +130,7 @@ fn split_keeps_bext_and_ixml() {
         if let MobKind::File { essence, .. } = &m.kind {
             let b = timelines::audio::essence_bytes(essence).unwrap();
             let has = |tag: &[u8], body: &[u8]| b.windows(tag.len() + 4 + body.len()).any(|w| &w[..tag.len()] == tag && &w[tag.len() + 4..] == body);
-            assert!(has(b"bext", b"hello!") && has(b"iXML", b"<a/>x"), "chunks kept on {:?}", m.name);
+            assert!(has(b"bext", b"hello!") && has(b"iXML", ix_body()), "chunks kept on {:?}", m.name);
             assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize, b.len() - 8, "RIFF size");
             let pcm = timelines::audio::decode(&b, &timelines::session::MediaFile { name: "x".into(), locator: None, essence: essence.clone(), container: AudioContainer::Wave, rate: 48000.0, channels: 1, bits: 24, length: FRAMES as i64 }).unwrap();
             assert_eq!((pcm.channels.len(), pcm.frames()), (1, FRAMES));
@@ -131,6 +138,8 @@ fn split_keeps_bext_and_ixml() {
         }
     }
     assert_eq!(n, 2);
+    let labels: Vec<_> = p.mobs.iter().filter(|m| matches!(m.kind, MobKind::File { .. })).map(|m| m.comments.clone()).collect();
+    assert_eq!(labels, vec![vec![("Channel label".to_string(), "Boom".to_string())], vec![("Channel label".to_string(), "Lav".to_string())]]);
 }
 
 #[test]
@@ -144,4 +153,49 @@ fn comments_are_written() {
         std::fs::copy(&out, keep).unwrap();
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file points at a tape mob whose timecode slot says where the recording started.
+fn project_with_tape() -> Project {
+    let mut p = project();
+    let tape = Mob {
+        id: id(4),
+        name: Some("TAPE 01".into()),
+        kind: MobKind::Source(SourceKind::Tape),
+        slots: vec![
+            Slot { name: None, ..slot(1, Segment::Timecode { length: 4_000_000, start: 86_400, fps: 24, drop: false }) },
+            slot(2, Segment::SourceClip { kind: MediaKind::Sound, length: 4_000_000, start: 0, mob: MobId::ZERO, slot: 0, fade_in: None, fade_out: None }),
+        ],
+        comments: Vec::new(),
+    };
+    for m in &mut p.mobs {
+        if let MobKind::File { .. } = m.kind {
+            for s in &mut m.slots {
+                s.segment = Segment::SourceClip { kind: MediaKind::Sound, length: FRAMES as i64, start: 100, mob: id(4), slot: 2, fade_in: None, fade_out: None };
+            }
+        }
+    }
+    p.mobs.push(tape);
+    p
+}
+
+#[test]
+fn tape_chain_is_written() {
+    let p = project_with_tape();
+    let dir = std::env::temp_dir().join(format!("tl-tape-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("t.aaf");
+    timelines::aaf::write(&p, &out).unwrap();
+    if let Some(keep) = std::env::var_os("TL_KEEP_AAF") {
+        std::fs::copy(&out, keep).unwrap();
+    }
+    let read = timelines::read_aaf(&out).unwrap();
+    check_stereo_only(&read);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn check_stereo_only(read: &Project) {
+    let comps = timelines::session::compositions(read);
+    let s = Session::build(read, comps[0].0);
+    assert_eq!(s.tracks.len(), 3 - 1, "a stereo track and a mono track");
 }

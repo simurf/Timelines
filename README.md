@@ -71,6 +71,12 @@ AAF files that Nuendo and other DAWs can import. It is written in Rust with no r
   `Track R`, or `1`, `2`, `3` ...), and every interleaved audio file becomes one mono WAV per channel (`name_L`,
   `name_R`). It works with both embedded and linked audio. A mono track that used one channel of a stereo file
   keeps playing that channel, now from its own mono file.
+* **Metadata on conversion**: the original application's identification record is kept in the AAF identification
+  list; mob user comments and attributes become AAF user comments; OMF tape and film source mobs, with their
+  timecode slots, are written as AAF source mobs so clips keep their source timecode; BWF `bext` (recording start
+  time) and `iXML` stay in the audio, including on mono files made by Split stereo, where iXML channel names also
+  become a "Channel label" comment. Creation and modified times of OMF files are not carried over (Nuendo's OMF
+  timestamps do not decode to real dates), so they get the conversion time.
 * **`timelines` library crate**: `timelines::convert_file(input, output)` or `convert_file_with` (with `ConvertOptions`) for use from other Rust code.
 
 Timelines started from the OMF to AAF converter and viewer in simurf/omf2aaf (MIT licence).
