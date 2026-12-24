@@ -96,8 +96,9 @@ for i in "${!TARGETS[@]}"; do
   # The programs that read video, next to the app's own (Timelines looks there first).
   cp "ffmpeg-bin/$label/ffmpeg" "ffmpeg-bin/$label/ffprobe" "$APP/Contents/MacOS/"
   cp "ffmpeg-bin/$label/FFMPEG-COPYING.LGPLv2.1" "$APP/Contents/Resources/Licences/"
-  # Licences of the fonts built into the app (SIL Open Font Licence).
-  cp crates/timelines-app/assets/fonts/*-LICENSE.txt "$APP/Contents/Resources/Licences/"
+  # Licences of the fonts built into the app, and of every font, library and data file in it
+  # (the same text as About > Licences; made by tools/make_notices.py).
+  cp crates/timelines-app/assets/fonts/*-LICENSE.txt crates/timelines-app/assets/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/Licences/"
   write_info_plist "$APP"
 done
 

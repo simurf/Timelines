@@ -38,13 +38,14 @@ jobs:
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           BIN=target/${{ matrix.target }}/release
-          # The zip holds a Timelines folder with the app and the licences of its built-in fonts.
+          # The zip holds a Timelines folder with the app and a Licences folder (font licences and the
+          # third-party notices shown under About > Licences).
           # The command line tool is renamed so it can sit next to Timelines.exe (Windows file
           # names ignore case).
           rm -rf dist && mkdir -p dist/Timelines/Licences
           cp "$BIN/timelines-app.exe" dist/Timelines/Timelines.exe
           cp "$BIN/timelines.exe" dist/Timelines/timelines-cli.exe
-          cp crates/timelines-app/assets/fonts/*-LICENSE.txt dist/Timelines/Licences/
+          cp crates/timelines-app/assets/fonts/*-LICENSE.txt crates/timelines-app/assets/THIRD-PARTY-NOTICES.txt dist/Timelines/Licences/
           # The programs that read video, next to Timelines.exe.
           cp ffmpeg-bin/ffmpeg.exe ffmpeg-bin/ffprobe.exe dist/Timelines/
           cp ffmpeg-bin/FFMPEG-* dist/Timelines/Licences/ 2>/dev/null || true

@@ -109,7 +109,7 @@ impl About {
                 });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("The same text is in THIRD-PARTY-NOTICES.txt in the source code.").size(11.5).color(p.text_faint));
+                    ui.label(RichText::new("The same text ships with the app, in its Licences folder.").size(11.5).color(p.text_faint));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| theme::primary(ui, "Close").clicked())
                         .inner
                 })
