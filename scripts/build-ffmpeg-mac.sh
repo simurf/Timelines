@@ -30,8 +30,9 @@ FLAGS=(
 HOST=$(uname -m)
 if [[ "$ARCH" != "$HOST" ]]; then
   FLAGS+=(--enable-cross-compile --target-os=darwin --arch="$ARCH" --cc="clang -arch $ARCH" --host-cc=clang)
-  [[ "$ARCH" == x86_64 ]] && { command -v nasm >/dev/null || brew install nasm; }
 fi
+# The Intel build needs nasm whichever kind of Mac it is made on.
+if [[ "$ARCH" == x86_64 ]] && ! command -v nasm >/dev/null; then brew install nasm; fi
 
 ./configure "${FLAGS[@]}"
 check_ffmpeg_config
